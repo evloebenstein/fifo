@@ -97,8 +97,8 @@ Dos particularidades honestas:
   `./gradlew compileDebugKotlin testDebugUnitTest assembleDebug`. Cualquier
   fallo de compilación, pruebas o empaquetado deja el job rojo. La
   protección efectiva de `main` se aplicó y verificó mediante el PR #4; la
-  [issue #2](https://github.com/evloebenstein/fifo/issues/2) conserva el
-  registro de verificación continua y restante.
+  [issue #2](https://github.com/evloebenstein/fifo/issues/2), cerrada como
+  completada, conserva el registro histórico de esa verificación.
 
 ### 5. Protección verificada y trabajo gated por aprobación
 
@@ -126,9 +126,9 @@ GraphQL, fechada `2026-11-24T02:06:44Z`, confirmó:
 nota no significa que la protección básica sea inexistente. La limitación
 residual aceptada es que la protección clásica identifica el check por
 nombre y app, no por el archivo exacto del workflow. La
-[issue #2](https://github.com/evloebenstein/fifo/issues/2) sigue como
-registro de la verificación continua y del trabajo restante, sin presentar
-la protección ya aplicada como un pendiente inicial.
+[issue #2](https://github.com/evloebenstein/fifo/issues/2) quedó cerrada
+como completada y permanece como registro histórico de la verificación,
+sin presentar la protección ya aplicada como un pendiente inicial.
 
 ## Alternatives considered
 
@@ -158,9 +158,10 @@ la protección ya aplicada como un pendiente inicial.
   resultados condicionales. La protección básica de `main` quedó aplicada y
   verificada mediante el PR #4 (commit
   `0ef98143caed42f1d0ae05ca9fd79138cb976811`); la
-  [issue #2](https://github.com/evloebenstein/fifo/issues/2) conserva la
-  verificación continua y el trabajo restante. La sección 5 registra la
-  evidencia live y la limitación residual del identificador del check.
+  [issue #2](https://github.com/evloebenstein/fifo/issues/2), cerrada como
+  completada, conserva el registro histórico de la verificación. La
+  sección 5 registra la evidencia live y la limitación residual del
+  identificador del check.
 - El GitHub Project Fifo ya está creado (número 4), con aprobación registrada,
   `project.number` en `board.yaml` y `reconcile`/`audit` ejecutados. Los futuros
   proyectos y nuevas autorizaciones de scope requieren aprobación fresca.
