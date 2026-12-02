@@ -1,5 +1,6 @@
 # Tablero de Fifo como código (SAFO). Validar: safo validate; crear/actualizar: safo bootstrap + reconcile.
-# El número de proyecto se escribe aquí después del bootstrap (aún no creado en GitHub).
+# El Project Fifo (número 4) ya existe en GitHub; project.number quedó registrado tras el bootstrap aprobado.
+# Crear proyectos futuros, autorizar scopes nuevos o cambiar permisos exige aprobación explícita y fresca del mantenedor.
 version: 1
 project:
   owner: evloebenstein
