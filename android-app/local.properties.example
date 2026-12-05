@@ -11,4 +11,15 @@ ANTHROPIC_API_KEY=sk-ant-api03-tu-clave-claude-aqui
 # Opcional (si deseas usar Whisper oficial de OpenAI en lugar de Groq Whisper)
 OPENAI_API_KEY=sk-tu-clave-openai-aqui
 
+# Google OAuth WEB client id (client_type 3) para pedir ID tokens verificables.
+# Normalmente se lee de app/google-services.json; completa esto SOLO si ese
+# archivo no está presente. No es un secreto, pero mantenlo fuera de logs.
+# Vacío en CI: el flujo de Google queda como local-only.
+GOOGLE_WEB_CLIENT_ID=
+
+# Token de dispositivo compartido que exige el backend en GET /users y
+# POST /auth/login (cabecera X-Fifo-Device-Token). SECRETO: nunca commitees el
+# valor real. Vacío en CI: no se envía la cabecera.
+FIFO_DEVICE_TOKEN=
+
 sdk.dir=C\:\\Users\\tu_usuario\\AppData\\Local\\Android\\Sdk

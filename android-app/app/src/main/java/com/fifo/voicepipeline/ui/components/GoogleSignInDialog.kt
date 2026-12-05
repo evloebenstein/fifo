@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.fifo.voicepipeline.BuildConfig
 import com.fifo.voicepipeline.R
 import com.fifo.voicepipeline.ui.state.SessionStateHolder
 import com.fifo.voicepipeline.ui.state.fifoStateHolder
@@ -43,12 +44,18 @@ import kotlinx.coroutines.launch
 
 /**
  * Datos del usuario extraídos directamente de su cuenta oficial de Google.
+ *
+ * [idToken] es el ID token verificable de Google (aud = WEB client id). Solo
+ * cuando está presente se autentica contra el backend; su valor nunca se
+ * registra. [googleId]/[email] son datos de presentación y clave local, no
+ * identidad afirmada ante el backend.
  */
 data class GoogleUserData(
     val googleId: String,
     val email: String,
     val fullName: String,
-    val photoUrl: String? = null
+    val photoUrl: String? = null,
+    val idToken: String? = null
 )
 
 /**
@@ -63,7 +70,10 @@ fun rememberGoogleSignInLauncher(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Launcher secundario de selector oficial de cuentas del sistema Android (sin requerir SHA-1 de GCP registrado)
+    // Launcher secundario de selector oficial de cuentas del sistema Android (sin requerir SHA-1 de GCP registrado).
+    // SOLO LOCAL: el AccountPicker del sistema no entrega un ID token verificable,
+    // así que idToken = null y ningún consumidor autentica contra el backend con
+    // una identidad fabricada; como mucho se crea un perfil local en el dispositivo.
     val systemAccountPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -73,9 +83,9 @@ fun rememberGoogleSignInLauncher(
                 .split(".", "_", "-")
                 .filter { it.isNotBlank() }
                 .joinToString(" ") { it.replaceFirstChar { char -> if (char.isLowerCase()) char.titlecase() else char.toString() } }
-            val googleId = "goog_" + chosenEmail.filter { it.isLetterOrDigit() }.lowercase().take(12)
-            Log.i("GoogleSignIn", "Cuenta de Google seleccionada vía AccountPicker del sistema: $name ($chosenEmail)")
-            onSuccess(GoogleUserData(googleId = googleId, email = chosenEmail, fullName = name, photoUrl = null))
+            val localKey = "goog_" + chosenEmail.filter { it.isLetterOrDigit() }.lowercase().take(12)
+            Log.i("GoogleSignIn", "Cuenta seleccionada vía AccountPicker del sistema (solo local, sin token verificable)")
+            onSuccess(GoogleUserData(googleId = localKey, email = chosenEmail, fullName = name, photoUrl = null, idToken = null))
         }
     }
 
@@ -104,9 +114,12 @@ fun rememberGoogleSignInLauncher(
             val name: String = extractedName ?: ""
             val photoUrl = account?.photoUrl?.toString()
             val googleId = account?.id ?: ("goog_" + email.filter { it.isLetterOrDigit() }.lowercase().take(12))
+            // ID token verificable de Google (aud = WEB client id). Es lo único que
+            // autentica contra el backend; nunca se registra su valor.
+            val idToken = account?.idToken
 
             Log.i("GoogleSignIn", "Cuenta de Google autenticada exitosamente: $name ($email)")
-            onSuccess(GoogleUserData(googleId = googleId, email = email, fullName = name, photoUrl = photoUrl))
+            onSuccess(GoogleUserData(googleId = googleId, email = email, fullName = name, photoUrl = photoUrl, idToken = idToken))
         } catch (e: ApiException) {
             val errorMsg = when (e.statusCode) {
                 12501 -> "Selección cancelada por el usuario"
@@ -140,10 +153,15 @@ fun rememberGoogleSignInLauncher(
 
     return {
         try {
-            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            val gsoBuilder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                 .requestEmail()
                 .requestProfile()
-                .build()
+            // Solo pedimos ID token si hay WEB client id configurado; con vacío no
+            // se añade (evita errores y deja el flujo como local-only).
+            if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank()) {
+                gsoBuilder.requestIdToken(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+            }
+            val gso = gsoBuilder.build()
             val client = GoogleSignIn.getClient(context, gso)
             launcher.launch(client.signInIntent)
         } catch (e: Exception) {
@@ -233,7 +251,29 @@ fun GoogleSignInDialog(
 
     val launchNative = rememberGoogleSignInLauncher(
         onSuccess = { u ->
-            onSignInSuccess(u.fullName)
+            scope.launch {
+                if (!u.idToken.isNullOrBlank()) {
+                    // Único camino que autentica contra el backend: token verificado.
+                    sessionState.loginWithGoogle(
+                        idToken = u.idToken,
+                        googleId = u.googleId,
+                        email = u.email,
+                        fullName = u.fullName,
+                        avatarUrl = u.photoUrl
+                    )
+                } else {
+                    // Sin token verificable (p. ej. WEB client id vacío): perfil local,
+                    // nunca se afirma identidad fabricada ante el backend.
+                    errorMessage = "No se pudo obtener el token verificado de Google. Se creará un perfil local en este dispositivo."
+                    sessionState.loginWithGoogle(
+                        googleId = u.googleId,
+                        email = u.email,
+                        fullName = u.fullName,
+                        avatarUrl = u.photoUrl
+                    )
+                }
+                onSignInSuccess(u.fullName)
+            }
         },
         onError = { err ->
             errorMessage = err
@@ -330,6 +370,17 @@ fun GoogleSignInDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                Text(
+                    text = "El ingreso directo crea un perfil local en este dispositivo. Para vincular una cuenta de Google verificada, usa el botón de arriba.",
+                    fontSize = 11.sp,
+                    color = Color(0xFF64748B),
+                    lineHeight = 15.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 // Campo Correo de Google
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -424,10 +475,13 @@ fun GoogleSignInDialog(
                         }
                         isLoading = true
                         errorMessage = null
-                        val googleId = "goog_" + email.filter { it.isLetterOrDigit() }.lowercase().take(12)
+                        // Ingreso directo = onboarding SOLO LOCAL. Sin un ID token
+                        // verificado de Google no se autentica contra el backend ni se
+                        // afirma una identidad fabricada; la clave es solo local.
+                        val localKey = "goog_" + email.filter { it.isLetterOrDigit() }.lowercase().take(12)
                         scope.launch {
                             val ok = sessionState.loginWithGoogle(
-                                googleId = googleId,
+                                googleId = localKey,
                                 email = email.trim(),
                                 fullName = name.trim(),
                                 estimatedAge = age.toIntOrNull() ?: 70,
@@ -437,7 +491,7 @@ fun GoogleSignInDialog(
                             if (ok) {
                                 onSignInSuccess(name.trim())
                             } else {
-                                errorMessage = "No fue posible conectar. Se inició en modo local."
+                                errorMessage = "No fue posible crear el perfil local en este dispositivo."
                                 onSignInSuccess(name.trim())
                             }
                         }

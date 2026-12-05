@@ -39,19 +39,26 @@ internal class BackendAccountAdapter(private val http: BackendHttp) {
             put("interest_tags", JSONArray(tags))
         })
 
+    /**
+     * Autentica contra `/auth/google` con un ID token de Google YA verificado.
+     *
+     * El backend deriva la identidad (`sub`, `email`) únicamente del token;
+     * `full_name`/`avatar_url` son solo respaldos de presentación. No se envía
+     * `google_id` ni `email` como identidad. Sin token no hay petición: nunca
+     * se afirma una identidad fabricada. El valor del token no se registra.
+     */
     suspend fun authenticateGoogleUser(
-        googleId: String,
-        email: String,
-        fullName: String,
+        idToken: String,
+        fullName: String? = null,
         avatarUrl: String? = null,
         estimatedAge: Int? = null,
         city: String? = null
     ): AuthResult? = withContext(Dispatchers.IO) {
+        if (idToken.isBlank()) return@withContext null
         try {
             val payload = JSONObject().apply {
-                put("google_id", googleId)
-                put("email", email)
-                put("full_name", fullName)
+                put("id_token", idToken)
+                fullName?.takeIf { it.isNotBlank() }?.let { put("full_name", it) }
                 avatarUrl?.let { put("avatar_url", it) }
                 estimatedAge?.let { put("estimated_age", it) }
                 city?.let { put("city", it) }

@@ -40,6 +40,7 @@ class SessionStateHolder(
     fun switchUserProfile(newUserId: String) = session.switchUserProfile(newUserId)
 
     suspend fun loginWithGoogle(
+        idToken: String? = null,
         googleId: String,
         email: String,
         fullName: String,
@@ -47,6 +48,7 @@ class SessionStateHolder(
         estimatedAge: Int? = null,
         city: String? = null
     ): Boolean = session.loginWithGoogle(
+        idToken = idToken,
         googleId = googleId,
         email = email,
         fullName = fullName,

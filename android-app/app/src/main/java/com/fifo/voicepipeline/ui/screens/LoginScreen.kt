@@ -51,6 +51,7 @@ fun LoginScreen(
         onSuccess = { gUser ->
             scope.launch {
                 sessionState.loginWithGoogle(
+                    idToken = gUser.idToken,
                     googleId = gUser.googleId,
                     email = gUser.email,
                     fullName = gUser.fullName,
