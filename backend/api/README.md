@@ -45,4 +45,4 @@ Microservicio REST escrito en **Python 3.11** con **FastAPI** y `mysql-connector
 ## 🧭 Reglas de Programación en `backend/api/`
 1. **Conexiones:** Usar siempre la función `get_db_connection()` con `autocommit=True` y cerrarla en bloques `try...finally`.
 2. **Sanitización de Respuestas:** Todos los textos generados por IA o guardados en la BD deben retornar con UTF-8 limpio para que el TTS del móvil no pronuncie caracteres extraños.
-3. **CORS:** El middleware CORS debe permitir orígenes `*` para compatibilidad con emulador Android (`10.0.2.2`), IP local LAN (`192.168.x.x`) y ADB Reverse (`127.0.0.1`).
+3. **CORS:** Nunca `allow_origins=["*"]` con credenciales. Usar la allowlist `CORS_ALLOW_ORIGINS` (separada por comas); vacía significa sin CORS. El cliente Android nativo no necesita CORS.

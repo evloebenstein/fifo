@@ -1,11 +1,15 @@
+import datetime
+import hmac
 import json
 import os
+import time
 import uuid
 import re
+import urllib.parse
 import urllib.request
 import urllib.error
 from typing import List, Optional, Any, Dict
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Depends, Header
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -18,14 +22,6 @@ app = FastAPI(
     version="1.1.0"
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 DB_HOST = os.getenv("DB_HOST", "fifo-mysql")
 DB_PORT = int(os.getenv("DB_PORT", "3306"))
 DB_NAME = os.getenv("DB_NAME", "fifo_db")
@@ -34,6 +30,144 @@ DB_PASSWORD = os.getenv("DB_PASSWORD", "fifo_app_secret_2026")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+
+# ── Entorno y autenticación (ADR-0003, ADR-0029) ────────────────────────
+# "production" es el valor por defecto: las superficies de desarrollo
+# (admin, seed) quedan ocultas y la autenticación falla cerrada.
+ENVIRONMENT = os.getenv("FIFO_ENV", "production").strip().lower()
+IS_PRODUCTION = ENVIRONMENT != "development"
+
+# Secreto compartido que identifica al dispositivo de confianza (el teléfono
+# del usuario). Sin él, la API de usuario no se puede usar en producción.
+DEVICE_TOKEN = os.getenv("FIFO_DEVICE_TOKEN", "").strip()
+# Escape hatch explícito y solo para desarrollo local: nunca en producción.
+DEV_INSECURE_AUTH = os.getenv("FIFO_DEV_INSECURE_AUTH", "0").strip() == "1"
+
+# Token del portal administrativo (solo se sirve en desarrollo).
+ADMIN_TOKEN = os.getenv("FIFO_ADMIN_TOKEN", "").strip()
+
+# Client ID de OAuth para validar la audiencia del id_token de Google.
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+
+CURRENT_YEAR = datetime.date.today().year
+
+# Allowlist explícita de orígenes CORS. Vacía = sin CORS (mismo origen).
+# Nunca se combina "*" con allow_credentials=True.
+CORS_ALLOW_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if CORS_ALLOW_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOW_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Fifo-Device-Token", "X-Admin-Token"],
+    )
+
+
+def _secure_equals(left: Optional[str], right: str) -> bool:
+    """Comparación en tiempo constante tolerante a unicode (headers latin-1)."""
+    return hmac.compare_digest((left or "").encode("utf-8"), right.encode("utf-8"))
+
+
+def require_device_token(x_fifo_device_token: Optional[str] = Header(default=None)) -> None:
+    """Exige el secreto del dispositivo de confianza para la API de usuario.
+
+    En producción sin `FIFO_DEVICE_TOKEN` la comprobación falla cerrada (503).
+    Solo en desarrollo, con `FIFO_DEV_INSECURE_AUTH=1`, se permite el paso
+    para no romper las pruebas locales.
+    """
+    if DEVICE_TOKEN:
+        if not _secure_equals(x_fifo_device_token, DEVICE_TOKEN):
+            raise HTTPException(
+                status_code=401,
+                detail="Dispositivo no autorizado",
+                headers={"WWW-Authenticate": "DeviceToken"},
+            )
+        return
+    if not IS_PRODUCTION and DEV_INSECURE_AUTH:
+        return
+    raise HTTPException(status_code=503, detail="Autenticación de dispositivo no configurada")
+
+
+def require_admin_portal(x_admin_token: Optional[str] = Header(default=None)) -> None:
+    """Portal administrativo solo en desarrollo y con token si está configurado."""
+    if IS_PRODUCTION:
+        # Fuera de desarrollo la ruta ni siquiera existe para el cliente.
+        raise HTTPException(status_code=404, detail="Not Found")
+    if ADMIN_TOKEN and not _secure_equals(x_admin_token, ADMIN_TOKEN):
+        raise HTTPException(status_code=401, detail="Token de administración inválido")
+
+
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    """Rechaza redirecciones para no reenviar el id_token a otro host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_TOKENINFO_OPENER = urllib.request.build_opener(_RejectRedirects())
+_MAX_TOKENINFO_BYTES = 64 * 1024
+
+
+def verify_google_id_token(id_token: str) -> Dict[str, Any]:
+    """Verifica un id_token de Google contra el endpoint público de tokeninfo.
+
+    Deriva la identidad (`sub`, `email`) del token, nunca del cuerpo. Rechaza
+    redirecciones, limita el tamaño de la respuesta y falla cerrado ante
+    cualquier anomalía.
+    """
+    token = (id_token or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Falta el id_token de Google")
+
+    url = "https://oauth2.googleapis.com/tokeninfo?id_token=" + urllib.parse.quote(token, safe="")
+    req = urllib.request.Request(url, headers={"User-Agent": "FifoBackend/1.2"})
+    try:
+        with _TOKENINFO_OPENER.open(req, timeout=6) as resp:
+            raw = resp.read(_MAX_TOKENINFO_BYTES + 1)
+    except urllib.error.HTTPError:
+        raise HTTPException(status_code=401, detail="Token de Google inválido")
+    except Exception:
+        raise HTTPException(status_code=503, detail="No se pudo verificar el token de Google")
+
+    if len(raw) > _MAX_TOKENINFO_BYTES:
+        raise HTTPException(status_code=401, detail="Token de Google inválido")
+    try:
+        info = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=401, detail="Token de Google inválido")
+    if not isinstance(info, dict):
+        raise HTTPException(status_code=401, detail="Token de Google inválido")
+
+    if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="Emisor del token no válido")
+    if GOOGLE_CLIENT_ID and info.get("aud") != GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=401, detail="Audiencia del token no válida")
+
+    subject = info.get("sub")
+    if not isinstance(subject, str) or not subject.strip():
+        raise HTTPException(status_code=401, detail="Token de Google inválido")
+    try:
+        expires_at = int(info.get("exp", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token de Google inválido")
+    if expires_at <= int(time.time()):
+        raise HTTPException(status_code=401, detail="Token de Google expirado")
+
+    raw_verified = info.get("email_verified")
+    email_verified = raw_verified is True or str(raw_verified).lower() == "true"
+
+    return {
+        "google_id": subject.strip(),
+        "email": (info.get("email") or "").strip().lower(),
+        "email_verified": email_verified,
+        "name": (info.get("name") or "").strip(),
+        "picture": (info.get("picture") or "").strip(),
+    }
 
 
 def get_db_connection():
@@ -278,11 +412,13 @@ def parse_json_col(val: Any, default: Any = None):
 # Modelos Pydantic para Peticiones de Skills y App Android
 # -----------------------------------------------------------------------------
 class GoogleAuthRequest(BaseModel):
-    google_id: str
-    email: str
-    full_name: str
+    # `id_token` es la única fuente de identidad. `google_id` y `email` se
+    # aceptan solo por compatibilidad de clientes y se ignoran.
+    id_token: str
+    google_id: Optional[str] = None
+    email: Optional[str] = None
+    full_name: Optional[str] = None
     avatar_url: Optional[str] = None
-    id_token: Optional[str] = None
     estimated_age: Optional[int] = 68
     gender_identity: Optional[str] = "No especificado"
     city: Optional[str] = "Santiago, Chile"
@@ -500,76 +636,97 @@ def health_check():
         raise HTTPException(status_code=500, detail=f"Database connection error: {str(e)}")
 
 
-@app.get("/users")
-def list_all_users():
+@app.get("/users", dependencies=[Depends(require_device_token)])
+def list_all_users(
+    limit: int = Query(default=50, ge=1, le=100, description="Máximo de perfiles por página"),
+    offset: int = Query(default=0, ge=0, description="Desplazamiento de la página"),
+):
+    """Lista paginada y minimizada de perfiles para el dispositivo de confianza.
+
+    No expone email, contactos de emergencia, dirección ni intereses: solo lo
+    necesario para el selector de perfiles de la app.
+    """
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
-    cursor.execute("""
-        SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone, p.preferred_address, p.interest_tags
-        FROM users u
-        LEFT JOIN user_profiles p ON p.user_id = u.id
-        ORDER BY u.id ASC
-    """)
-    users = cursor.fetchall()
-    for u in users:
-        cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (u["id"],))
-        u["tastes"] = [r["name"] for r in cursor.fetchall()]
-        u["interest_tags"] = parse_json_col(u.get("interest_tags"), [])
-    cursor.close()
-    conn.close()
-    return {"users": users}
+    try:
+        cursor.execute("""
+            SELECT u.id, u.full_name, u.estimated_age, u.city, u.short_quote,
+                   u.avatar_bg_hex, p.bio_ai
+            FROM users u
+            LEFT JOIN user_profiles p ON p.user_id = u.id
+            ORDER BY u.id ASC
+            LIMIT %s OFFSET %s
+        """, (limit, offset))
+        users = cursor.fetchall()
+        for u in users:
+            cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (u["id"],))
+            u["tastes"] = [r["name"] for r in cursor.fetchall()]
+        return {"users": users, "limit": limit, "offset": offset}
+    finally:
+        cursor.close()
+        conn.close()
 
 
 @app.post("/auth/google")
 def authenticate_google_user(req: GoogleAuthRequest):
-    """Autentica o vincula una cuenta de Google y devuelve el usuario activo."""
+    """Autentica o vincula una cuenta de Google verificando el `id_token`.
+
+    La identidad (`sub` y `email`) sale únicamente del token verificado por
+    Google. No se fusionan cuentas por email: si el correo ya pertenece a otro
+    perfil, se responde 409 y el usuario debe entrar por su método original.
+    """
+    claims = verify_google_id_token(req.id_token)
+    google_id = claims["google_id"]
+    verified_email = claims["email"] if claims["email_verified"] else ""
+    display_name = claims["name"] or (req.full_name or "").strip() or "Usuario de Google"
+    avatar_url = claims["picture"] or req.avatar_url
+
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
     try:
-        clean_email = req.email.strip().lower()
-        clean_google_id = req.google_id.strip()
-
-        # Buscar si ya existe por google_id o por email
+        # 1. Solo se reconoce la cuenta por su google_id verificado.
         cursor.execute("""
             SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone, p.preferred_address
             FROM users u
             LEFT JOIN user_profiles p ON p.user_id = u.id
-            WHERE u.google_id = %s OR LOWER(u.email) = %s
+            WHERE u.google_id = %s
             LIMIT 1
-        """, (clean_google_id, clean_email))
+        """, (google_id,))
         existing = cursor.fetchone()
 
         if existing:
-            user_id = existing["id"]
             updates = []
             params = []
-            if not existing.get("google_id"):
-                updates.append("google_id = %s")
-                params.append(clean_google_id)
-            if req.avatar_url and req.avatar_url != existing.get("avatar_url"):
+            if avatar_url and avatar_url != existing.get("avatar_url"):
                 updates.append("avatar_url = %s")
-                params.append(req.avatar_url)
+                params.append(avatar_url)
             if updates:
-                params.append(user_id)
+                params.append(existing["id"])
                 cursor.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = %s", tuple(params))
 
-            cursor.close()
-            conn.close()
             return {
                 "status": "ok",
                 "action": "login",
-                "user_id": user_id,
+                "user_id": existing["id"],
                 "user": existing,
                 "message": f"Sesión iniciada con Google para {existing['full_name']}"
             }
 
-        # Crear nuevo usuario a partir de Google
-        clean_name = req.full_name.strip() or "Usuario de Google"
-        raw_slug = re.sub(r'[^a-zA-Z0-9]', '', clean_name.lower().split()[0])[:8] or "user"
+        # 2. Sin fusión por email: un correo ya registrado exige su flujo original.
+        if verified_email:
+            cursor.execute("SELECT id FROM users WHERE LOWER(email) = %s LIMIT 1", (verified_email,))
+            if cursor.fetchone():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Ese correo ya tiene una cuenta. Inicia sesión con el método original.",
+                )
+
+        # 3. Crear un perfil nuevo a partir de las claims verificadas.
+        raw_slug = re.sub(r'[^a-zA-Z0-9]', '', display_name.lower().split()[0])[:8] or "user"
         user_id = f"usr_g_{raw_slug}_{uuid.uuid4().hex[:6]}"
 
         age = req.estimated_age if (req.estimated_age and 18 <= req.estimated_age <= 120) else 68
-        birth_year = 2026 - age
+        birth_year = CURRENT_YEAR - age
         birth_date = f"Año {birth_year}"
         gender = req.gender_identity or "No especificado"
         city = req.city or "Santiago, Chile"
@@ -579,9 +736,10 @@ def authenticate_google_user(req: GoogleAuthRequest):
         cursor.execute("""
             INSERT INTO users (id, google_id, full_name, email, birth_date, birth_year, estimated_age, gender_identity, city, avatar_url, avatar_bg_hex, short_quote)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (user_id, clean_google_id, clean_name, clean_email, birth_date, birth_year, age, gender, city, req.avatar_url, avatar_bg, short_quote))
+        """, (user_id, google_id, display_name, verified_email or None, birth_date, birth_year, age,
+              gender, city, avatar_url, avatar_bg, short_quote))
 
-        bio_ai = f"¡Hola! Soy {clean_name}. Me alegra mucho unirme a Fifo mediante Google para compartir anécdotas, recordar momentos y descubrir nuevas amistades."
+        bio_ai = f"¡Hola! Soy {display_name}. Me alegra mucho unirme a Fifo mediante Google para compartir anécdotas, recordar momentos y descubrir nuevas amistades."
         default_tags = ["Música clásica", "Paseos al aire libre", "Conversaciones con Fifo", "Recuerdos familiares"]
         cursor.execute("""
             INSERT INTO user_profiles (user_id, bio_ai, interest_tags, emergency_contact_name, emergency_contact_phone, preferred_address, continuous_listening_enabled)
@@ -605,7 +763,7 @@ def authenticate_google_user(req: GoogleAuthRequest):
         """, (
             f"mem_{uuid.uuid4().hex[:8]}",
             user_id,
-            f"Iniciaste sesión con tu cuenta de Google ({clean_email}). ¡Fifo está feliz de acompañarte cada día!"
+            f"Iniciaste sesión con tu cuenta de Google ({verified_email or 'verificada'}). ¡Fifo está feliz de acompañarte cada día!"
         ))
 
         cursor.execute("""
@@ -613,26 +771,23 @@ def authenticate_google_user(req: GoogleAuthRequest):
             VALUES (%s, %s, 0, 'Sala de estar')
         """, (f"dev_{user_id}", user_id))
 
-        cursor.close()
-        conn.close()
         return {
             "status": "ok",
             "action": "created",
             "user_id": user_id,
             "user": {
                 "id": user_id,
-                "full_name": clean_name,
-                "email": clean_email,
+                "full_name": display_name,
+                "email": verified_email,
                 "estimated_age": age,
                 "city": city,
                 "bio_ai": bio_ai
             },
-            "message": f"Nuevo perfil creado para {clean_name} con Google"
+            "message": f"Nuevo perfil creado para {display_name} con Google"
         }
-    except Exception as e:
+    finally:
         cursor.close()
         conn.close()
-        raise HTTPException(status_code=500, detail=f"Error autenticando con Google: {str(e)}")
 
 
 @app.post("/users")
@@ -742,42 +897,42 @@ def create_user_profile(req: UserCreateRequest):
         raise HTTPException(status_code=500, detail=f"Error creando perfil de usuario: {str(e)}")
 
 
-@app.post("/auth/login")
+@app.post("/auth/login", dependencies=[Depends(require_device_token)])
 def login_user(req: UserLoginRequest):
-    """Inicia sesión con un usuario existente buscando por id, nombre o email."""
+    """Inicia sesión con un usuario existente desde el dispositivo de confianza.
+
+    Ya no existe el inicio de sesión anónimo por nombre: la credencial es el
+    secreto del dispositivo (`X-Fifo-Device-Token`). En producción sin ese
+    secreto configurado la ruta falla cerrada (ver `require_device_token`).
+    """
+    ident = (req.identifier or "").strip()
+    if not ident or len(ident) > 180:
+        raise HTTPException(status_code=400, detail="Identificador inválido")
+
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
     try:
-        ident = req.identifier.strip()
+        # Coincidencia exacta por id, email o nombre completo; sin LIKE difuso.
         cursor.execute("""
             SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone, p.preferred_address
             FROM users u
             LEFT JOIN user_profiles p ON p.user_id = u.id
-            WHERE u.id = %s OR LOWER(u.email) = LOWER(%s) OR LOWER(u.full_name) = LOWER(%s) OR u.full_name LIKE %s
+            WHERE u.id = %s OR LOWER(u.email) = LOWER(%s) OR LOWER(u.full_name) = LOWER(%s)
             LIMIT 1
-        """, (ident, ident, ident, f"%{ident}%"))
+        """, (ident, ident, ident))
         user = cursor.fetchone()
         if not user:
-            cursor.close()
-            conn.close()
             raise HTTPException(status_code=404, detail=f"No se encontró ningún usuario con '{ident}'")
 
-        cursor.close()
-        conn.close()
         return {
             "status": "ok",
             "user_id": user["id"],
             "user": user,
             "message": f"Sesión iniciada como {user['full_name']}"
         }
-    except HTTPException:
+    finally:
         cursor.close()
         conn.close()
-        raise
-    except Exception as e:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=500, detail=f"Error al iniciar sesión: {str(e)}")
 
 
 # -----------------------------------------------------------------------------
@@ -787,211 +942,209 @@ def login_user(req: UserLoginRequest):
 def sync_user_bundle(user_id: str):
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
+    try:
+        # 1. Usuario y perfil
+        cursor.execute("""
+            SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone,
+                   p.preferred_address, p.continuous_listening_enabled, p.interest_tags
+            FROM users u
+            LEFT JOIN user_profiles p ON p.user_id = u.id
+            WHERE u.id = %s
+        """, (user_id,))
+        user = cursor.fetchone()
+        if not user:
+            raise HTTPException(status_code=404, detail=f"Usuario '{user_id}' no encontrado")
 
-    # 1. Usuario y perfil
-    cursor.execute("""
-        SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone,
-               p.preferred_address, p.continuous_listening_enabled, p.interest_tags
-        FROM users u
-        LEFT JOIN user_profiles p ON p.user_id = u.id
-        WHERE u.id = %s
-    """, (user_id,))
-    user = cursor.fetchone()
-    if not user:
+        # 2. Gustos activos
+        cursor.execute("""
+            SELECT id, name, category FROM tastes
+            WHERE user_id = %s AND is_active = 1
+            ORDER BY learned_at ASC
+        """, (user_id,))
+        tastes = [row["name"] for row in cursor.fetchall()]
+
+        # 3. Historias detalladas de gustos (taste_stories)
+        cursor.execute("""
+            SELECT id, title, subtitle, description, tags, icon_category, learned_from
+            FROM taste_stories
+            WHERE user_id = %s
+            ORDER BY created_at DESC
+        """, (user_id,))
+        taste_stories = []
+        for row in cursor.fetchall():
+            row["tags"] = parse_json_col(row["tags"], [])
+            taste_stories.append(row)
+
+        # 4. Publicaciones sociales del usuario y feed general de Fifo Amigos
+        cursor.execute("""
+            SELECT id, user_id, author_name AS author, author_age AS age, relation_label AS relation,
+                   category, time_ago_label AS timeAgo, content, likes_count AS likes,
+                   comments_count AS commentsCount, accent_color_hex AS accentColorHex
+            FROM social_posts
+            ORDER BY created_at DESC
+        """)
+        all_social_posts = cursor.fetchall()
+        user_social_posts = [p for p in all_social_posts if p["user_id"] == user_id]
+
+        # 5. Recuerdos puntuales (memories)
+        cursor.execute("""
+            SELECT id, emoji, title, detail, learned_date_label AS learnedDate
+            FROM memories
+            WHERE user_id = %s
+            ORDER BY created_at DESC
+        """, (user_id,))
+        memories = cursor.fetchall()
+
+        # 6. Recordatorios y alarmas
+        cursor.execute("""
+            SELECT id, title, time_str AS timeStr, category, is_completed AS isCompleted, repeat_rule, spoken_text
+            FROM reminders_and_events
+            WHERE user_id = %s
+            ORDER BY is_completed ASC, time_str ASC
+        """, (user_id,))
+        reminders = []
+        for r in cursor.fetchall():
+            r["isCompleted"] = bool(r["isCompleted"])
+            reminders.append(r)
+
+        # 7. Conversaciones pasadas resumidas (UI)
+        cursor.execute("""
+            SELECT id, title, date_label AS date, duration_label AS duration,
+                   summary, topic_tag AS tag, icon_name AS iconName
+            FROM past_conversations
+            WHERE user_id = %s
+            ORDER BY recorded_at DESC
+        """, (user_id,))
+        past_conversations = cursor.fetchall()
+
+        # 8. Fragmentos compactos para el LLM (conversation_fragments)
+        cursor.execute("""
+            SELECT id, server_conversation_id AS serverConversationId,
+                   key_topics AS keyTopics, named_entities AS namedEntities,
+                   detected_mood AS detectedMood, compact_summary AS compactSummary,
+                   primary_tag AS primaryTag, duration_seconds AS durationSeconds,
+                   CAST(recorded_at AS CHAR) AS recordedAt
+            FROM conversation_fragments
+            WHERE user_id = %s
+            ORDER BY recorded_at DESC
+        """, (user_id,))
+        fragments = []
+        for f in cursor.fetchall():
+            f["keyTopics"] = parse_json_col(f["keyTopics"], [])
+            f["namedEntities"] = parse_json_col(f["namedEntities"], [])
+            fragments.append(f)
+
+        # 9. Ubicación del dispositivo físico ESP32
+        cursor.execute("""
+            SELECT device_id AS deviceId, is_connected AS isConnected,
+                   last_connected_time AS lastConnectedTime,
+                   last_known_latitude AS lastKnownLatitude,
+                   last_known_longitude AS lastKnownLongitude,
+                   last_known_address AS lastKnownAddress,
+                   last_known_room AS lastKnownRoom,
+                   signal_strength_rssi AS signalStrengthRssi,
+                   is_beeping AS isBeeping
+            FROM device_locations
+            WHERE user_id = %s
+            LIMIT 1
+        """, (user_id,))
+        device_loc = cursor.fetchone()
+        if device_loc:
+            device_loc["isConnected"] = bool(device_loc["isConnected"])
+            device_loc["isBeeping"] = bool(device_loc["isBeeping"])
+
+        # 10. Comunidad: Perfiles de otros usuarios y Actividades
+        cursor.execute("""
+            SELECT u.id, u.full_name, u.estimated_age AS age, u.short_quote AS quote,
+                   u.avatar_bg_hex AS avatarBgHex,
+                   uf.status AS friendshipStatus, uf.shared_tastes_count AS sharedTastesCount
+            FROM users u
+            LEFT JOIN user_friendships uf ON uf.user_id = %s AND uf.friend_user_id = u.id
+            WHERE u.id != %s
+            ORDER BY u.id ASC
+        """, (user_id, user_id))
+        community_profiles = cursor.fetchall()
+        for cp in community_profiles:
+            cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (cp["id"],))
+            cp["tags"] = [t["name"] for t in cursor.fetchall()]
+
+        cursor.execute("""
+            SELECT a.id, a.title, a.spots_label AS spots, a.date_label AS date,
+                   a.location_name AS location, a.distance_label AS distance, a.icon_category AS iconCategory,
+                   CASE WHEN ap.status = 'joined' THEN 1 ELSE 0 END AS isJoined
+            FROM community_activities a
+            LEFT JOIN activity_participants ap ON ap.activity_id = a.id AND ap.user_id = %s
+            ORDER BY a.id ASC
+        """, (user_id,))
+        activities = []
+        for act in cursor.fetchall():
+            act["isJoined"] = bool(act["isJoined"])
+            activities.append(act)
+
+        # 11. Grafo Social & Contactos Relacionales con Puntuación de Cercanía
+        cursor.execute("""
+            SELECT id, contact_name AS contactName, phone_number AS phoneNumber,
+                   relationship_role AS relationshipRole, closeness_score AS closenessScore,
+                   trust_tier AS trustTier, emotional_valence AS emotionalValence,
+                   contextual_memory AS contextualMemory, mention_count AS mentionCount,
+                   linked_conversation_ids AS linkedConversationIds,
+                   CAST(last_mentioned_at AS CHAR) AS lastMentionedAt
+            FROM user_contacts_relational
+            WHERE user_id = %s
+            ORDER BY closeness_score DESC, mention_count DESC
+        """, (user_id,))
+        relational_contacts = cursor.fetchall()
+        for rc in relational_contacts:
+            rc["linkedConversationIds"] = parse_json_col(rc.get("linkedConversationIds"), [])
+
+        # 12. Hábitos y Patrones de Vida Diaria (Rutinas Circadianas)
+        cursor.execute("""
+            SELECT id, routine_name AS routineName, category, time_anchor AS timeAnchor,
+            typical_time_str AS typicalTimeStr, frequency_rule AS frequencyRule,
+            confidence_score AS confidenceScore, notes, is_active AS isActive
+            FROM user_daily_routines
+            WHERE user_id = %s AND is_active = 1
+            ORDER BY typical_time_str ASC, confidence_score DESC
+        """, (user_id,))
+        daily_routines = []
+        for r in cursor.fetchall():
+            r["isActive"] = bool(r["isActive"])
+            daily_routines.append(r)
+
+
+        return {
+            "userProfile": {
+                "id": user["id"],
+                "fullName": user["full_name"],
+                "email": user["email"],
+                "birthDate": user["birth_date"],
+                "birthYear": user["birth_year"],
+                "estimatedAge": user["estimated_age"],
+                "genderIdentity": user["gender_identity"],
+                "city": user["city"],
+                "bioAi": user["bio_ai"] or "",
+                "emergencyContactName": user["emergency_contact_name"] or "",
+                "emergencyContactPhone": user["emergency_contact_phone"] or "",
+                "preferredAddress": user["preferred_address"] or "",
+                "interestTags": parse_json_col(user.get("interest_tags"), [])
+            },
+            "tastes": tastes,
+            "tasteStories": taste_stories,
+            "userSocialPosts": user_social_posts,
+            "communityFeedPosts": all_social_posts,
+            "memories": memories,
+            "reminders": reminders,
+            "pastConversations": past_conversations,
+            "conversationFragments": fragments,
+            "deviceLocation": device_loc,
+            "communityProfiles": community_profiles,
+            "activities": activities,
+            "relationalContacts": relational_contacts,
+            "dailyRoutines": daily_routines
+        }
+    finally:
         cursor.close()
         conn.close()
-        raise HTTPException(status_code=404, detail=f"Usuario '{user_id}' no encontrado")
-
-    # 2. Gustos activos
-    cursor.execute("""
-        SELECT id, name, category FROM tastes
-        WHERE user_id = %s AND is_active = 1
-        ORDER BY learned_at ASC
-    """, (user_id,))
-    tastes = [row["name"] for row in cursor.fetchall()]
-
-    # 3. Historias detalladas de gustos (taste_stories)
-    cursor.execute("""
-        SELECT id, title, subtitle, description, tags, icon_category, learned_from
-        FROM taste_stories
-        WHERE user_id = %s
-        ORDER BY created_at DESC
-    """, (user_id,))
-    taste_stories = []
-    for row in cursor.fetchall():
-        row["tags"] = parse_json_col(row["tags"], [])
-        taste_stories.append(row)
-
-    # 4. Publicaciones sociales del usuario y feed general de Fifo Amigos
-    cursor.execute("""
-        SELECT id, user_id, author_name AS author, author_age AS age, relation_label AS relation,
-               category, time_ago_label AS timeAgo, content, likes_count AS likes,
-               comments_count AS commentsCount, accent_color_hex AS accentColorHex
-        FROM social_posts
-        ORDER BY created_at DESC
-    """)
-    all_social_posts = cursor.fetchall()
-    user_social_posts = [p for p in all_social_posts if p["user_id"] == user_id]
-
-    # 5. Recuerdos puntuales (memories)
-    cursor.execute("""
-        SELECT id, emoji, title, detail, learned_date_label AS learnedDate
-        FROM memories
-        WHERE user_id = %s
-        ORDER BY created_at DESC
-    """, (user_id,))
-    memories = cursor.fetchall()
-
-    # 6. Recordatorios y alarmas
-    cursor.execute("""
-        SELECT id, title, time_str AS timeStr, category, is_completed AS isCompleted, repeat_rule, spoken_text
-        FROM reminders_and_events
-        WHERE user_id = %s
-        ORDER BY is_completed ASC, time_str ASC
-    """, (user_id,))
-    reminders = []
-    for r in cursor.fetchall():
-        r["isCompleted"] = bool(r["isCompleted"])
-        reminders.append(r)
-
-    # 7. Conversaciones pasadas resumidas (UI)
-    cursor.execute("""
-        SELECT id, title, date_label AS date, duration_label AS duration,
-               summary, topic_tag AS tag, icon_name AS iconName
-        FROM past_conversations
-        WHERE user_id = %s
-        ORDER BY recorded_at DESC
-    """, (user_id,))
-    past_conversations = cursor.fetchall()
-
-    # 8. Fragmentos compactos para el LLM (conversation_fragments)
-    cursor.execute("""
-        SELECT id, server_conversation_id AS serverConversationId,
-               key_topics AS keyTopics, named_entities AS namedEntities,
-               detected_mood AS detectedMood, compact_summary AS compactSummary,
-               primary_tag AS primaryTag, duration_seconds AS durationSeconds,
-               CAST(recorded_at AS CHAR) AS recordedAt
-        FROM conversation_fragments
-        WHERE user_id = %s
-        ORDER BY recorded_at DESC
-    """, (user_id,))
-    fragments = []
-    for f in cursor.fetchall():
-        f["keyTopics"] = parse_json_col(f["keyTopics"], [])
-        f["namedEntities"] = parse_json_col(f["namedEntities"], [])
-        fragments.append(f)
-
-    # 9. Ubicación del dispositivo físico ESP32
-    cursor.execute("""
-        SELECT device_id AS deviceId, is_connected AS isConnected,
-               last_connected_time AS lastConnectedTime,
-               last_known_latitude AS lastKnownLatitude,
-               last_known_longitude AS lastKnownLongitude,
-               last_known_address AS lastKnownAddress,
-               last_known_room AS lastKnownRoom,
-               signal_strength_rssi AS signalStrengthRssi,
-               is_beeping AS isBeeping
-        FROM device_locations
-        WHERE user_id = %s
-        LIMIT 1
-    """, (user_id,))
-    device_loc = cursor.fetchone()
-    if device_loc:
-        device_loc["isConnected"] = bool(device_loc["isConnected"])
-        device_loc["isBeeping"] = bool(device_loc["isBeeping"])
-
-    # 10. Comunidad: Perfiles de otros usuarios y Actividades
-    cursor.execute("""
-        SELECT u.id, u.full_name, u.estimated_age AS age, u.short_quote AS quote,
-               u.avatar_bg_hex AS avatarBgHex,
-               uf.status AS friendshipStatus, uf.shared_tastes_count AS sharedTastesCount
-        FROM users u
-        LEFT JOIN user_friendships uf ON uf.user_id = %s AND uf.friend_user_id = u.id
-        WHERE u.id != %s
-        ORDER BY u.id ASC
-    """, (user_id, user_id))
-    community_profiles = cursor.fetchall()
-    for cp in community_profiles:
-        cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (cp["id"],))
-        cp["tags"] = [t["name"] for t in cursor.fetchall()]
-
-    cursor.execute("""
-        SELECT a.id, a.title, a.spots_label AS spots, a.date_label AS date,
-               a.location_name AS location, a.distance_label AS distance, a.icon_category AS iconCategory,
-               CASE WHEN ap.status = 'joined' THEN 1 ELSE 0 END AS isJoined
-        FROM community_activities a
-        LEFT JOIN activity_participants ap ON ap.activity_id = a.id AND ap.user_id = %s
-        ORDER BY a.id ASC
-    """, (user_id,))
-    activities = []
-    for act in cursor.fetchall():
-        act["isJoined"] = bool(act["isJoined"])
-        activities.append(act)
-
-    # 11. Grafo Social & Contactos Relacionales con Puntuación de Cercanía
-    cursor.execute("""
-        SELECT id, contact_name AS contactName, phone_number AS phoneNumber,
-               relationship_role AS relationshipRole, closeness_score AS closenessScore,
-               trust_tier AS trustTier, emotional_valence AS emotionalValence,
-               contextual_memory AS contextualMemory, mention_count AS mentionCount,
-               linked_conversation_ids AS linkedConversationIds,
-               CAST(last_mentioned_at AS CHAR) AS lastMentionedAt
-        FROM user_contacts_relational
-        WHERE user_id = %s
-        ORDER BY closeness_score DESC, mention_count DESC
-    """, (user_id,))
-    relational_contacts = cursor.fetchall()
-    for rc in relational_contacts:
-        rc["linkedConversationIds"] = parse_json_col(rc.get("linkedConversationIds"), [])
-
-    # 12. Hábitos y Patrones de Vida Diaria (Rutinas Circadianas)
-    cursor.execute("""
-        SELECT id, routine_name AS routineName, category, time_anchor AS timeAnchor,
-        typical_time_str AS typicalTimeStr, frequency_rule AS frequencyRule,
-        confidence_score AS confidenceScore, notes, is_active AS isActive
-        FROM user_daily_routines
-        WHERE user_id = %s AND is_active = 1
-        ORDER BY typical_time_str ASC, confidence_score DESC
-    """, (user_id,))
-    daily_routines = []
-    for r in cursor.fetchall():
-        r["isActive"] = bool(r["isActive"])
-        daily_routines.append(r)
-
-    cursor.close()
-    conn.close()
-
-    return {
-        "userProfile": {
-            "id": user["id"],
-            "fullName": user["full_name"],
-            "email": user["email"],
-            "birthDate": user["birth_date"],
-            "birthYear": user["birth_year"],
-            "estimatedAge": user["estimated_age"],
-            "genderIdentity": user["gender_identity"],
-            "city": user["city"],
-            "bioAi": user["bio_ai"] or "",
-            "emergencyContactName": user["emergency_contact_name"] or "",
-            "emergencyContactPhone": user["emergency_contact_phone"] or "",
-            "preferredAddress": user["preferred_address"] or "",
-            "interestTags": parse_json_col(user.get("interest_tags"), [])
-        },
-        "tastes": tastes,
-        "tasteStories": taste_stories,
-        "userSocialPosts": user_social_posts,
-        "communityFeedPosts": all_social_posts,
-        "memories": memories,
-        "reminders": reminders,
-        "pastConversations": past_conversations,
-        "conversationFragments": fragments,
-        "deviceLocation": device_loc,
-        "communityProfiles": community_profiles,
-        "activities": activities,
-        "relationalContacts": relational_contacts,
-        "dailyRoutines": daily_routines
-    }
-
 
 
 # -----------------------------------------------------------------------------
@@ -1280,160 +1433,6 @@ def save_conversation_dual_layer(user_id: str, req: ConversationSaveRequest):
         "server_conversation_id": srv_id,
         "fragment_id": frag_id,
         "past_conversation_id": past_id
-    }
-
-
-@app.post("/users/{user_id}/recall-context")
-def recall_past_context(user_id: str, req: RecallContextRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    q = req.query.strip()
-    q_lower = q.lower()
-    like_pat = f"%{q}%"
-
-    # 1. Búsqueda y Enlace en Grafo de Contactos Relacionales
-    cursor.execute("""
-        SELECT id, contact_name AS contactName, phone_number AS phoneNumber,
-               relationship_role AS relationshipRole, closeness_score AS closenessScore,
-               trust_tier AS trustTier, emotional_valence AS emotionalValence,
-               contextual_memory AS contextualMemory, mention_count AS mentionCount,
-               linked_conversation_ids AS linkedConversationIds
-        FROM user_contacts_relational
-        WHERE user_id = %s
-    """, (user_id,))
-    all_contacts = cursor.fetchall()
-
-    matched_contact = None
-    for c in all_contacts:
-        c_name = (c["contactName"] or "").lower()
-        c_role = (c["relationshipRole"] or "").lower()
-        tokens = [w for w in (c_name + " " + c_role).split() if len(w) > 3]
-        if (c_name and (c_name in q_lower or q_lower in c_name)) or any(t in q_lower for t in tokens):
-            matched_contact = c
-            break
-
-    linked_conv_details = []
-    contact_summary_block = ""
-
-    if matched_contact:
-        c_id = matched_contact["id"]
-        c_name = matched_contact["contactName"]
-        c_role = matched_contact["relationshipRole"]
-        c_score = int(float(matched_contact["closenessScore"]) * 100)
-        c_mem = matched_contact["contextualMemory"] or "Sin notas previas"
-
-        # Obtener IDs de conversaciones enlazadas (campo JSON y tabla puente)
-        linked_ids = parse_json_col(matched_contact["linkedConversationIds"], [])
-        cursor.execute("""
-            SELECT conversation_id, snippet_mention
-            FROM contact_conversation_mentions
-            WHERE contact_id = %s AND user_id = %s
-        """, (c_id, user_id))
-        for m in cursor.fetchall():
-            if m["conversation_id"] not in linked_ids:
-                linked_ids.append(m["conversation_id"])
-
-        contact_summary_block = f"Contacto encontrado: {c_name} [{c_role}] (Cercanía: {c_score}%). Memoria inmediata: {c_mem}"
-
-        # 2. Recuperar conversaciones completas (con turnos exactos y transcripción pesada)
-        if linked_ids:
-            fmt = ",".join(["%s"] * len(linked_ids))
-            cursor.execute(f"""
-                SELECT cfull.id AS server_conversation_id, cfull.duration_seconds,
-                       cfull.turns_json, cfull.full_transcript, cfull.sentiment_trend,
-                       CAST(cfull.created_at AS CHAR) AS recorded_at,
-                       cf.compact_summary, cf.primary_tag, cf.key_topics
-                FROM conversations_full cfull
-                LEFT JOIN conversation_fragments cf ON cf.server_conversation_id = cfull.id
-                WHERE cfull.id IN ({fmt}) AND cfull.user_id = %s
-                ORDER BY cfull.created_at DESC
-                LIMIT 5
-            """, (*linked_ids, user_id))
-            for row in cursor.fetchall():
-                row["turns"] = parse_json_col(row["turns_json"], [])
-                linked_conv_details.append(row)
-
-    # 3. Búsqueda semántica / texto en fragmentos y transcripciones
-    cursor.execute("""
-        SELECT
-            cf.id AS fragment_id,
-            cf.primary_tag,
-            cf.detected_mood,
-            cf.compact_summary,
-            cf.key_topics,
-            cf.named_entities,
-            cfull.full_transcript,
-            cfull.turns_json,
-            CAST(cf.recorded_at AS CHAR) AS recorded_at
-        FROM conversation_fragments cf
-        LEFT JOIN conversations_full cfull ON cfull.id = cf.server_conversation_id
-        WHERE cf.user_id = %s
-          AND (
-              MATCH(cf.compact_summary, cf.primary_tag) AGAINST(%s IN NATURAL LANGUAGE MODE)
-              OR cf.compact_summary LIKE %s
-              OR (CAST(cf.key_topics AS CHAR) COLLATE utf8mb4_es_0900_ai_ci) LIKE %s
-              OR (CAST(cf.named_entities AS CHAR) COLLATE utf8mb4_es_0900_ai_ci) LIKE %s
-              OR (cfull.full_transcript IS NOT NULL AND MATCH(cfull.full_transcript) AGAINST(%s IN NATURAL LANGUAGE MODE))
-              OR (cfull.full_transcript IS NOT NULL AND cfull.full_transcript LIKE %s)
-          )
-        ORDER BY cf.recorded_at DESC
-        LIMIT 5
-    """, (user_id, q, like_pat, like_pat, like_pat, q, like_pat))
-    general_rows = cursor.fetchall()
-    cursor.close()
-    conn.close()
-
-    excerpts = []
-    entities = []
-
-    if matched_contact:
-        excerpts.append(contact_summary_block)
-        entities.append(matched_contact["contactName"])
-        entities.append(matched_contact["relationshipRole"])
-
-    for r in linked_conv_details:
-        if r.get("compact_summary") and r["compact_summary"] not in excerpts:
-            excerpts.append(f"[{r.get('primary_tag', 'Charla')}]: {r['compact_summary']}")
-
-    for r in general_rows:
-        if r["compact_summary"] not in excerpts:
-            excerpts.append(f"[{r['primary_tag']}]: {r['compact_summary']}")
-        ents = parse_json_col(r["named_entities"], [])
-        for e in ents:
-            if e not in entities:
-                entities.append(e)
-
-    # 4. Sintetizar respuesta rica para Claude / Groq (incluyendo contexto inmediato + detalles pesados del server)
-    if not excerpts and not linked_conv_details:
-        synthesized = f"Revisé mis recuerdos y registros pasados pero no encontré datos sobre '{req.query}'."
-    else:
-        parts = []
-        if contact_summary_block:
-            parts.append(f"{contact_summary_block}.")
-
-        if linked_conv_details:
-            parts.append(f"He recuperado {len(linked_conv_details)} conversación(es) completa(s) asociadas a esta persona:")
-            for lc in linked_conv_details:
-                parts.append(f"• Fecha: {lc.get('recorded_at') or 'Reciente'} ({lc.get('primary_tag')}). Resumen: {lc.get('compact_summary')}")
-                if lc.get("full_transcript"):
-                    parts.append(f"  Transcripción servidor completa: \"{lc['full_transcript']}\"")
-        elif general_rows:
-            parts.append(f"Encontré {len(general_rows)} charla(s) relacionadas:")
-            for gr in general_rows:
-                parts.append(f"• [{gr['primary_tag']}]: {gr['compact_summary']}")
-                if gr.get("full_transcript"):
-                    parts.append(f"  Detalle: {gr['full_transcript']}")
-
-        synthesized = "\n".join(parts)
-
-    return {
-        "relevantExcerpts": excerpts,
-        "foundEntities": entities,
-        "synthesizedContext": synthesized,
-        "matchedContact": matched_contact,
-        "linkedConversationsDetailed": linked_conv_details,
-        "conversationsSearched": len(linked_conv_details) + len(general_rows),
-        "rawMatches": general_rows
     }
 
 
@@ -1991,399 +1990,398 @@ INSTRUCCIONES CLAVE:
 def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeAndConsolidateRequest):
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+        user = cursor.fetchone()
+        if not user:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
 
-    cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
-    user = cursor.fetchone()
-    if not user:
+        cursor.execute("SELECT bio_ai, interest_tags FROM user_profiles WHERE user_id = %s", (user_id,))
+        profile = cursor.fetchone()
+        current_bio = profile["bio_ai"] if profile and profile["bio_ai"] else ""
+        current_interest_tags = parse_json_col(profile.get("interest_tags") if profile else [], [])
+
+        user_utterances = []
+        assistant_utterances = []
+        for turn in req.turns:
+            speaker = turn.get("role", turn.get("speaker", "user"))
+            text = turn.get("text", turn.get("content", "")).strip()
+            if not text:
+                continue
+            if speaker in ("user", "usuario"):
+                user_utterances.append(text)
+            else:
+                assistant_utterances.append(text)
+
+        full_conversation_text = "\n".join([
+            f"{turn.get('role', 'speaker')}: {turn.get('text', turn.get('content', ''))}"
+            for turn in req.turns
+        ])
+        user_text_combined = " ".join(user_utterances).lower()
+
+        # 1. Guardar de inmediato la conversación completa en conversations_full
+        srv_id = f"srv_conv_{uuid.uuid4().hex[:8]}"
+        frag_id = f"frag_{uuid.uuid4().hex[:8]}"
+        past_id = f"c_{uuid.uuid4().hex[:8]}"
+        mins = max(1, req.duration_seconds // 60)
+        summary_text = f"Charla de {mins} min sobre actividades cotidianas y bienestar."
+        if user_utterances:
+            summary_text = f"El usuario conversó sobre {user_utterances[0][:120]}..."
+
+        cursor.execute("SELECT * FROM user_contacts_relational WHERE user_id = %s", (user_id,))
+        existing_contacts = cursor.fetchall()
+
+        # 2. Motor de Conexión de Puntos con IA (Groq / Gemini / Fallback)
+        ai_result = ai_connect_dots_and_synthesize(
+            user_name=user["full_name"],
+            user_age=user.get("estimated_age") or 68,
+            current_bio=current_bio,
+            existing_contacts=existing_contacts,
+            conversation_turns=req.turns,
+            current_conv_id=srv_id,
+            primary_tag=req.primary_tag,
+            preliminary_mentions=req.mentioned_persons,
+            current_interest_tags=current_interest_tags,
+            groq_key=req.groq_api_key
+        )
+
+        contacts_insights = ai_result.get("contacts_insights", [])
+        updated_bio = ai_result.get("synthesized_bio", current_bio).strip()
+        extracted_topics = ai_result.get("extracted_topics", [req.primary_tag])
+        named_entities = ai_result.get("named_entities", [])
+        ai_interest_tags = ai_result.get("interest_tags", [])
+        ai_memories = ai_result.get("memories_to_add", [])
+        ai_taste_stories = ai_result.get("taste_stories_to_add", [])
+        ai_reminders = ai_result.get("reminders_to_add", [])
+
+        # 3. Aplicar y Persistir las Conexiones del Grafo Relacional
+        contacts_analyzed = []
+        for ci in contacts_insights:
+            c_name = ci.get("contact_name", "").strip()
+            if not c_name:
+                continue
+            c_role = ci.get("relationship_role") or "Persona cercana"
+            c_snip = ci.get("context_snippet", "")
+            c_val = ci.get("emotional_valence", "afectuoso")
+            c_delta = float(ci.get("closeness_delta") or 0.05)
+            matched_id = ci.get("matched_contact_id")
+
+            matched = next((c for c in existing_contacts if c["id"] == matched_id), None)
+            if not matched:
+                matched = next((
+                    c for c in existing_contacts
+                    if c["contact_name"].lower() == c_name.lower() or
+                       c_name.lower() in c["contact_name"].lower() or
+                       c["contact_name"].lower() in c_name.lower()
+                ), None)
+
+            if matched:
+                target_id = matched["id"]
+                new_mentions = matched["mention_count"] + 1
+                new_closeness = min(1.0, round(float(matched["closeness_score"]) + c_delta, 2))
+                existing_linked = parse_json_col(matched.get("linked_conversation_ids"), [])
+                if srv_id not in existing_linked:
+                    existing_linked.append(srv_id)
+
+                cursor.execute("""
+                    UPDATE user_contacts_relational
+                    SET mention_count = %s, closeness_score = %s, contextual_memory = %s,
+                        relationship_role = %s, emotional_valence = %s,
+                        linked_conversation_ids = %s, last_mentioned_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                """, (new_mentions, new_closeness, c_snip, c_role, c_val,
+                      json.dumps(existing_linked, ensure_ascii=False), target_id))
+
+                # Registrar en tabla puente de menciones
+                mention_id = f"ment_{uuid.uuid4().hex[:8]}"
+                cursor.execute("""
+                    INSERT INTO contact_conversation_mentions (
+                        id, user_id, contact_id, conversation_id, snippet_mention
+                    ) VALUES (%s, %s, %s, %s, %s)
+                """, (mention_id, user_id, target_id, srv_id, c_snip))
+
+                contacts_analyzed.append({
+                    "contactId": target_id,
+                    "name": matched["contact_name"],
+                    "role": c_role,
+                    "newCloseness": new_closeness,
+                    "mentions": new_mentions,
+                    "contextualMemory": c_snip,
+                    "linkedConversationIds": existing_linked
+                })
+            else:
+                # Contacto nuevo detectado y conectado
+                new_id = f"ctc_rel_{uuid.uuid4().hex[:8]}"
+                new_linked = [srv_id]
+                cursor.execute("""
+                    INSERT INTO user_contacts_relational (
+                        id, user_id, contact_name, phone_number, relationship_role,
+                        closeness_score, trust_tier, emotional_valence, contextual_memory,
+                        mention_count, linked_conversation_ids
+                    ) VALUES (%s, %s, %s, NULL, %s, %s, 3, %s, %s, 1, %s)
+                """, (new_id, user_id, c_name, c_role, min(1.0, 0.60 + c_delta), c_val, c_snip,
+                      json.dumps(new_linked, ensure_ascii=False)))
+
+                mention_id = f"ment_{uuid.uuid4().hex[:8]}"
+                cursor.execute("""
+                    INSERT INTO contact_conversation_mentions (
+                        id, user_id, contact_id, conversation_id, snippet_mention
+                    ) VALUES (%s, %s, %s, %s, %s)
+                """, (mention_id, user_id, new_id, srv_id, c_snip))
+
+                contacts_analyzed.append({
+                    "contactId": new_id,
+                    "name": c_name,
+                    "role": c_role,
+                    "newCloseness": min(1.0, 0.60 + c_delta),
+                    "mentions": 1,
+                    "contextualMemory": c_snip,
+                    "linkedConversationIds": new_linked
+                })
+
+        # 4. Actualizar Tags de Intereses Específicos y Biografía del Usuario
+        merged_interest_tags = list(dict.fromkeys(current_interest_tags + ai_interest_tags))[:12]
+        bio_to_save = updated_bio if updated_bio else current_bio
+
+        cursor.execute("""
+            INSERT INTO user_profiles (user_id, bio_ai, interest_tags)
+            VALUES (%s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                bio_ai = VALUES(bio_ai),
+                interest_tags = VALUES(interest_tags)
+        """, (user_id, bio_to_save, json.dumps(merged_interest_tags, ensure_ascii=False)))
+
+        # Asegurar que los tags de interés se registren en la tabla de gustos activos
+        for itag in ai_interest_tags:
+            itag_clean = itag.strip()
+            if itag_clean:
+                t_id = f"tst_{uuid.uuid4().hex[:8]}"
+                cursor.execute("""
+                    INSERT INTO tastes (id, user_id, name, category, is_active)
+                    VALUES (%s, %s, %s, 'general', 1)
+                    ON DUPLICATE KEY UPDATE is_active = 1
+                """, (t_id, user_id, itag_clean))
+
+        # 5. Persistir Recuerdos Importantes (Memoria de Celular Instantánea)
+        memories_added = []
+        for m in ai_memories:
+            m_title = m.get("title", "").strip()
+            m_detail = m.get("detail", "").strip()
+            if m_title and m_detail:
+                m_id = f"m_{uuid.uuid4().hex[:8]}"
+                m_emoji = m.get("emoji", "⭐")
+                cursor.execute("""
+                    INSERT INTO memories (id, user_id, emoji, title, detail, learned_date_label)
+                    VALUES (%s, %s, %s, %s, %s, 'Aprendido recién')
+                """, (m_id, user_id, m_emoji, m_title, m_detail))
+                memories_added.append({
+                    "id": m_id,
+                    "emoji": m_emoji,
+                    "title": m_title,
+                    "detail": m_detail,
+                    "learnedDate": "Aprendido recién"
+                })
+
+        # 6. Persistir Gustos en Detalle (Taste Stories con fragmento corto y descripción)
+        taste_stories_added = []
+        for ts in ai_taste_stories:
+            ts_title = ts.get("title", "").strip()
+            ts_subtitle = ts.get("subtitle", "").strip()
+            ts_desc = ts.get("description", "").strip()
+            if ts_title and ts_desc:
+                ts_id = f"t_{uuid.uuid4().hex[:8]}"
+                ts_tags = ts.get("tags") or [ts_title]
+                ts_icon = ts.get("icon_category", "heart")
+                cursor.execute("""
+                    INSERT INTO taste_stories (
+                        id, user_id, title, subtitle, description, tags, icon_category, learned_from
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'Conversación cotidiana con Fifo')
+                """, (ts_id, user_id, ts_title, ts_subtitle or ts_title, ts_desc, json.dumps(ts_tags, ensure_ascii=False), ts_icon))
+                taste_stories_added.append({
+                    "id": ts_id,
+                    "title": ts_title,
+                    "subtitle": ts_subtitle or ts_title,
+                    "description": ts_desc,
+                    "tags": ts_tags,
+                    "iconCategory": ts_icon,
+                    "learnedFrom": "Conversación cotidiana con Fifo"
+                })
+
+        # 7. Persistir Recordatorios si surgieron compromisos en la charla
+        reminders_added = []
+        for rem in ai_reminders:
+            rem_title = rem.get("title", "").strip()
+            rem_time = rem.get("time_str", "Hoy").strip()
+            rem_cat = rem.get("category", "hobby")
+            if rem_title:
+                r_id = f"rem_{uuid.uuid4().hex[:8]}"
+                spoken = f"Le recuerdo {rem_title}"
+                cursor.execute("""
+                    INSERT INTO reminders_and_events (
+                        id, user_id, title, time_str, category, is_completed, spoken_text
+                    ) VALUES (%s, %s, %s, %s, %s, 0, %s)
+                """, (r_id, user_id, rem_title, rem_time, rem_cat, spoken))
+                reminders_added.append({
+                    "id": r_id,
+                    "title": rem_title,
+                    "timeStr": rem_time,
+                    "category": rem_cat,
+                    "isCompleted": False
+                })
+
+        # 8. Análisis de Rutinas Diarias y Detección de Anomalías
+        cursor.execute("SELECT * FROM user_daily_routines WHERE user_id = %s AND is_active = 1", (user_id,))
+        existing_routines = cursor.fetchall()
+        routines_analyzed = []
+        anomalies_detected = []
+
+        for r in existing_routines:
+            r_name = r["routine_name"].lower()
+            keywords = [w for w in r_name.split() if len(w) > 4]
+            was_relevant = any(kw in user_text_combined for kw in keywords)
+            if was_relevant:
+                is_anomaly = any(neg in user_text_combined for neg in [
+                    "no pude", "no alcancé", "se me olvidó", "me dolió", "dolor",
+                    "mareada", "mareado", "cansada", "cansado", "malestar", "no salí"
+                ])
+                if is_anomaly:
+                    anom_id = f"anom_{uuid.uuid4().hex[:8]}"
+                    desc = f"Interrupción o molestia reportada en '{r['routine_name']}'."
+                    cursor.execute("""
+                        INSERT INTO routine_anomalies (id, user_id, routine_id, anomaly_description, severity)
+                        VALUES (%s, %s, %s, %s, 'medium')
+                    """, (anom_id, user_id, r["id"], desc))
+                    anomalies_detected.append({"id": anom_id, "routine": r["routine_name"], "description": desc})
+                else:
+                    new_conf = min(1.0, round(float(r["confidence_score"]) + 0.03, 2))
+                    cursor.execute("""
+                        UPDATE user_daily_routines
+                        SET confidence_score = %s, last_observed_at = CURRENT_TIMESTAMP
+                        WHERE id = %s
+                    """, (new_conf, r["id"]))
+                    routines_analyzed.append({"routineId": r["id"], "name": r["routine_name"], "confidence": new_conf})
+
+        # 9. Detección adicional de gustos positivos
+        tastes_added = []
+        potential_tastes = [
+            ("orquídeas", "naturaleza"), ("piano", "musica"), ("cazuela", "cocina"),
+            ("chopin", "musica"), ("jardinería", "naturaleza"), ("caminata", "bienestar"),
+            ("acuarela", "arte"), ("lectura", "lectura"), ("poesía", "lectura"),
+            ("tango", "musica"), ("boleros", "musica"), ("ajedrez", "juegos")
+        ]
+        for taste_term, cat in potential_tastes:
+            if taste_term in user_text_combined:
+                t_id = f"tst_{uuid.uuid4().hex[:8]}"
+                cursor.execute("""
+                    INSERT INTO tastes (id, user_id, name, category, is_active)
+                    VALUES (%s, %s, %s, %s, 1)
+                    ON DUPLICATE KEY UPDATE is_active = 1
+                """, (t_id, user_id, taste_term.capitalize(), cat))
+                if cursor.rowcount > 0:
+                    tastes_added.append(taste_term.capitalize())
+
+        # 10. Persistir conversaciones_full, conversation_fragments y past_conversations
+        cursor.execute("""
+            INSERT INTO conversations_full (
+                id, user_id, duration_seconds, turns_json, full_transcript,
+                extracted_topics, named_entities, sentiment_trend
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'positivo')
+        """, (
+            srv_id, user_id, req.duration_seconds,
+            json.dumps(req.turns, ensure_ascii=False),
+            full_conversation_text,
+            json.dumps(extracted_topics + tastes_added, ensure_ascii=False),
+            json.dumps(named_entities or [c["name"] for c in contacts_analyzed], ensure_ascii=False)
+        ))
+
+        cursor.execute("""
+            INSERT INTO conversation_fragments (
+                id, user_id, server_conversation_id, key_topics, named_entities,
+                detected_mood, compact_summary, primary_tag, duration_seconds
+            ) VALUES (%s, %s, %s, %s, %s, 'amable', %s, %s, %s)
+        """, (
+            frag_id, user_id, srv_id,
+            json.dumps(extracted_topics + tastes_added, ensure_ascii=False),
+            json.dumps(named_entities or [c["name"] for c in contacts_analyzed], ensure_ascii=False),
+            summary_text, req.primary_tag, req.duration_seconds
+        ))
+
+        cursor.execute("""
+            INSERT INTO past_conversations (
+                id, user_id, title, date_label, duration_label, duration_seconds, summary, topic_tag
+            ) VALUES (%s, %s, %s, 'Hoy', %s, %s, %s, %s)
+        """, (
+            past_id, user_id, f"Charla con Fifo", f"{mins} min", req.duration_seconds, summary_text, req.primary_tag
+        ))
+
+        # 11. GraphRAG: Indexar Nodos de Conocimiento y Punteros a Chunks
+        try:
+            # A. Indexar contactos como nodos de tipo 'person' y registrar punteros a turnos
+            for c_info in contacts_analyzed:
+                c_name = c_info.get("name", "").strip()
+                if c_name:
+                    knode_id = f"knode_{uuid.uuid4().hex[:8]}"
+                    cursor.execute("""
+                        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
+                        VALUES (%s, %s, %s, 'person', %s, 1)
+                        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
+                    """, (knode_id, user_id, c_name, json.dumps({"role": c_info.get("role")}, ensure_ascii=False)))
+
+                    # Punteros a chunks donde se menciona a la persona
+                    for idx, t in enumerate(req.turns):
+                        t_text = t.get("text", t.get("content", ""))
+                        if c_name.lower() in t_text.lower():
+                            ment_id = f"kment_{uuid.uuid4().hex[:8]}"
+                            cursor.execute("""
+                                INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
+                                VALUES (%s, %s, %s, %s, %s, %s)
+                            """, (ment_id, user_id, knode_id, srv_id, idx, t_text[:250]))
+
+            # B. Indexar temas médicos, recetas y lugares
+            for topic in (extracted_topics + tastes_added):
+                t_clean = topic.strip()
+                if len(t_clean) >= 3:
+                    e_type = "place" if any(p in t_clean.lower() for p in ["restaurante", "local", "farmacia", "parque", "café", "mercado", "plaza"]) else (
+                        "medical" if any(m in t_clean.lower() for m in ["doctor", "doctora", "receta", "pastilla", "presión", "salud", "remedio"]) else "concept"
+                    )
+                    knode_id = f"knode_{uuid.uuid4().hex[:8]}"
+                    cursor.execute("""
+                        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
+                        VALUES (%s, %s, %s, %s, %s, 1)
+                        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
+                    """, (knode_id, user_id, t_clean, e_type, json.dumps({"source": "conversation"}, ensure_ascii=False)))
+
+                    for idx, t in enumerate(req.turns):
+                        t_text = t.get("text", t.get("content", ""))
+                        if t_clean.lower() in t_text.lower():
+                            ment_id = f"kment_{uuid.uuid4().hex[:8]}"
+                            cursor.execute("""
+                                INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
+                                VALUES (%s, %s, %s, %s, %s, %s)
+                            """, (ment_id, user_id, knode_id, srv_id, idx, t_text[:250]))
+        except Exception as e:
+            print(f"[GraphRAG] Aviso al indexar nodos de conocimiento: {e}")
+
+
+        return {
+            "status": "consolidated",
+            "userId": user_id,
+            "serverConversationId": srv_id,
+            "fragmentId": frag_id,
+            "updatedBioAi": bio_to_save,
+            "interestTags": merged_interest_tags,
+            "contactsAnalyzed": contacts_analyzed,
+            "contactsUpdated": contacts_analyzed,
+            "memoriesAdded": memories_added,
+            "tasteStoriesAdded": taste_stories_added,
+            "remindersAdded": reminders_added,
+            "routinesAnalyzed": routines_analyzed,
+            "anomaliesDetected": anomalies_detected,
+            "tastesAdded": tastes_added
+        }
+    finally:
         cursor.close()
         conn.close()
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-
-    cursor.execute("SELECT bio_ai, interest_tags FROM user_profiles WHERE user_id = %s", (user_id,))
-    profile = cursor.fetchone()
-    current_bio = profile["bio_ai"] if profile and profile["bio_ai"] else ""
-    current_interest_tags = parse_json_col(profile.get("interest_tags") if profile else [], [])
-
-    user_utterances = []
-    assistant_utterances = []
-    for turn in req.turns:
-        speaker = turn.get("role", turn.get("speaker", "user"))
-        text = turn.get("text", turn.get("content", "")).strip()
-        if not text:
-            continue
-        if speaker in ("user", "usuario"):
-            user_utterances.append(text)
-        else:
-            assistant_utterances.append(text)
-
-    full_conversation_text = "\n".join([
-        f"{turn.get('role', 'speaker')}: {turn.get('text', turn.get('content', ''))}"
-        for turn in req.turns
-    ])
-    user_text_combined = " ".join(user_utterances).lower()
-
-    # 1. Guardar de inmediato la conversación completa en conversations_full
-    srv_id = f"srv_conv_{uuid.uuid4().hex[:8]}"
-    frag_id = f"frag_{uuid.uuid4().hex[:8]}"
-    past_id = f"c_{uuid.uuid4().hex[:8]}"
-    mins = max(1, req.duration_seconds // 60)
-    summary_text = f"Charla de {mins} min sobre actividades cotidianas y bienestar."
-    if user_utterances:
-        summary_text = f"El usuario conversó sobre {user_utterances[0][:120]}..."
-
-    cursor.execute("SELECT * FROM user_contacts_relational WHERE user_id = %s", (user_id,))
-    existing_contacts = cursor.fetchall()
-
-    # 2. Motor de Conexión de Puntos con IA (Groq / Gemini / Fallback)
-    ai_result = ai_connect_dots_and_synthesize(
-        user_name=user["full_name"],
-        user_age=user.get("estimated_age") or 68,
-        current_bio=current_bio,
-        existing_contacts=existing_contacts,
-        conversation_turns=req.turns,
-        current_conv_id=srv_id,
-        primary_tag=req.primary_tag,
-        preliminary_mentions=req.mentioned_persons,
-        current_interest_tags=current_interest_tags,
-        groq_key=req.groq_api_key
-    )
-
-    contacts_insights = ai_result.get("contacts_insights", [])
-    updated_bio = ai_result.get("synthesized_bio", current_bio).strip()
-    extracted_topics = ai_result.get("extracted_topics", [req.primary_tag])
-    named_entities = ai_result.get("named_entities", [])
-    ai_interest_tags = ai_result.get("interest_tags", [])
-    ai_memories = ai_result.get("memories_to_add", [])
-    ai_taste_stories = ai_result.get("taste_stories_to_add", [])
-    ai_reminders = ai_result.get("reminders_to_add", [])
-
-    # 3. Aplicar y Persistir las Conexiones del Grafo Relacional
-    contacts_analyzed = []
-    for ci in contacts_insights:
-        c_name = ci.get("contact_name", "").strip()
-        if not c_name:
-            continue
-        c_role = ci.get("relationship_role") or "Persona cercana"
-        c_snip = ci.get("context_snippet", "")
-        c_val = ci.get("emotional_valence", "afectuoso")
-        c_delta = float(ci.get("closeness_delta") or 0.05)
-        matched_id = ci.get("matched_contact_id")
-
-        matched = next((c for c in existing_contacts if c["id"] == matched_id), None)
-        if not matched:
-            matched = next((
-                c for c in existing_contacts
-                if c["contact_name"].lower() == c_name.lower() or
-                   c_name.lower() in c["contact_name"].lower() or
-                   c["contact_name"].lower() in c_name.lower()
-            ), None)
-
-        if matched:
-            target_id = matched["id"]
-            new_mentions = matched["mention_count"] + 1
-            new_closeness = min(1.0, round(float(matched["closeness_score"]) + c_delta, 2))
-            existing_linked = parse_json_col(matched.get("linked_conversation_ids"), [])
-            if srv_id not in existing_linked:
-                existing_linked.append(srv_id)
-
-            cursor.execute("""
-                UPDATE user_contacts_relational
-                SET mention_count = %s, closeness_score = %s, contextual_memory = %s,
-                    relationship_role = %s, emotional_valence = %s,
-                    linked_conversation_ids = %s, last_mentioned_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-            """, (new_mentions, new_closeness, c_snip, c_role, c_val,
-                  json.dumps(existing_linked, ensure_ascii=False), target_id))
-
-            # Registrar en tabla puente de menciones
-            mention_id = f"ment_{uuid.uuid4().hex[:8]}"
-            cursor.execute("""
-                INSERT INTO contact_conversation_mentions (
-                    id, user_id, contact_id, conversation_id, snippet_mention
-                ) VALUES (%s, %s, %s, %s, %s)
-            """, (mention_id, user_id, target_id, srv_id, c_snip))
-
-            contacts_analyzed.append({
-                "contactId": target_id,
-                "name": matched["contact_name"],
-                "role": c_role,
-                "newCloseness": new_closeness,
-                "mentions": new_mentions,
-                "contextualMemory": c_snip,
-                "linkedConversationIds": existing_linked
-            })
-        else:
-            # Contacto nuevo detectado y conectado
-            new_id = f"ctc_rel_{uuid.uuid4().hex[:8]}"
-            new_linked = [srv_id]
-            cursor.execute("""
-                INSERT INTO user_contacts_relational (
-                    id, user_id, contact_name, phone_number, relationship_role,
-                    closeness_score, trust_tier, emotional_valence, contextual_memory,
-                    mention_count, linked_conversation_ids
-                ) VALUES (%s, %s, %s, NULL, %s, %s, 3, %s, %s, 1, %s)
-            """, (new_id, user_id, c_name, c_role, min(1.0, 0.60 + c_delta), c_val, c_snip,
-                  json.dumps(new_linked, ensure_ascii=False)))
-
-            mention_id = f"ment_{uuid.uuid4().hex[:8]}"
-            cursor.execute("""
-                INSERT INTO contact_conversation_mentions (
-                    id, user_id, contact_id, conversation_id, snippet_mention
-                ) VALUES (%s, %s, %s, %s, %s)
-            """, (mention_id, user_id, new_id, srv_id, c_snip))
-
-            contacts_analyzed.append({
-                "contactId": new_id,
-                "name": c_name,
-                "role": c_role,
-                "newCloseness": min(1.0, 0.60 + c_delta),
-                "mentions": 1,
-                "contextualMemory": c_snip,
-                "linkedConversationIds": new_linked
-            })
-
-    # 4. Actualizar Tags de Intereses Específicos y Biografía del Usuario
-    merged_interest_tags = list(dict.fromkeys(current_interest_tags + ai_interest_tags))[:12]
-    bio_to_save = updated_bio if updated_bio else current_bio
-
-    cursor.execute("""
-        INSERT INTO user_profiles (user_id, bio_ai, interest_tags)
-        VALUES (%s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-            bio_ai = VALUES(bio_ai),
-            interest_tags = VALUES(interest_tags)
-    """, (user_id, bio_to_save, json.dumps(merged_interest_tags, ensure_ascii=False)))
-
-    # Asegurar que los tags de interés se registren en la tabla de gustos activos
-    for itag in ai_interest_tags:
-        itag_clean = itag.strip()
-        if itag_clean:
-            t_id = f"tst_{uuid.uuid4().hex[:8]}"
-            cursor.execute("""
-                INSERT INTO tastes (id, user_id, name, category, is_active)
-                VALUES (%s, %s, %s, 'general', 1)
-                ON DUPLICATE KEY UPDATE is_active = 1
-            """, (t_id, user_id, itag_clean))
-
-    # 5. Persistir Recuerdos Importantes (Memoria de Celular Instantánea)
-    memories_added = []
-    for m in ai_memories:
-        m_title = m.get("title", "").strip()
-        m_detail = m.get("detail", "").strip()
-        if m_title and m_detail:
-            m_id = f"m_{uuid.uuid4().hex[:8]}"
-            m_emoji = m.get("emoji", "⭐")
-            cursor.execute("""
-                INSERT INTO memories (id, user_id, emoji, title, detail, learned_date_label)
-                VALUES (%s, %s, %s, %s, %s, 'Aprendido recién')
-            """, (m_id, user_id, m_emoji, m_title, m_detail))
-            memories_added.append({
-                "id": m_id,
-                "emoji": m_emoji,
-                "title": m_title,
-                "detail": m_detail,
-                "learnedDate": "Aprendido recién"
-            })
-
-    # 6. Persistir Gustos en Detalle (Taste Stories con fragmento corto y descripción)
-    taste_stories_added = []
-    for ts in ai_taste_stories:
-        ts_title = ts.get("title", "").strip()
-        ts_subtitle = ts.get("subtitle", "").strip()
-        ts_desc = ts.get("description", "").strip()
-        if ts_title and ts_desc:
-            ts_id = f"t_{uuid.uuid4().hex[:8]}"
-            ts_tags = ts.get("tags") or [ts_title]
-            ts_icon = ts.get("icon_category", "heart")
-            cursor.execute("""
-                INSERT INTO taste_stories (
-                    id, user_id, title, subtitle, description, tags, icon_category, learned_from
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'Conversación cotidiana con Fifo')
-            """, (ts_id, user_id, ts_title, ts_subtitle or ts_title, ts_desc, json.dumps(ts_tags, ensure_ascii=False), ts_icon))
-            taste_stories_added.append({
-                "id": ts_id,
-                "title": ts_title,
-                "subtitle": ts_subtitle or ts_title,
-                "description": ts_desc,
-                "tags": ts_tags,
-                "iconCategory": ts_icon,
-                "learnedFrom": "Conversación cotidiana con Fifo"
-            })
-
-    # 7. Persistir Recordatorios si surgieron compromisos en la charla
-    reminders_added = []
-    for rem in ai_reminders:
-        rem_title = rem.get("title", "").strip()
-        rem_time = rem.get("time_str", "Hoy").strip()
-        rem_cat = rem.get("category", "hobby")
-        if rem_title:
-            r_id = f"rem_{uuid.uuid4().hex[:8]}"
-            spoken = f"Le recuerdo {rem_title}"
-            cursor.execute("""
-                INSERT INTO reminders_and_events (
-                    id, user_id, title, time_str, category, is_completed, spoken_text
-                ) VALUES (%s, %s, %s, %s, %s, 0, %s)
-            """, (r_id, user_id, rem_title, rem_time, rem_cat, spoken))
-            reminders_added.append({
-                "id": r_id,
-                "title": rem_title,
-                "timeStr": rem_time,
-                "category": rem_cat,
-                "isCompleted": False
-            })
-
-    # 8. Análisis de Rutinas Diarias y Detección de Anomalías
-    cursor.execute("SELECT * FROM user_daily_routines WHERE user_id = %s AND is_active = 1", (user_id,))
-    existing_routines = cursor.fetchall()
-    routines_analyzed = []
-    anomalies_detected = []
-
-    for r in existing_routines:
-        r_name = r["routine_name"].lower()
-        keywords = [w for w in r_name.split() if len(w) > 4]
-        was_relevant = any(kw in user_text_combined for kw in keywords)
-        if was_relevant:
-            is_anomaly = any(neg in user_text_combined for neg in [
-                "no pude", "no alcancé", "se me olvidó", "me dolió", "dolor",
-                "mareada", "mareado", "cansada", "cansado", "malestar", "no salí"
-            ])
-            if is_anomaly:
-                anom_id = f"anom_{uuid.uuid4().hex[:8]}"
-                desc = f"Interrupción o molestia reportada en '{r['routine_name']}'."
-                cursor.execute("""
-                    INSERT INTO routine_anomalies (id, user_id, routine_id, anomaly_description, severity)
-                    VALUES (%s, %s, %s, %s, 'medium')
-                """, (anom_id, user_id, r["id"], desc))
-                anomalies_detected.append({"id": anom_id, "routine": r["routine_name"], "description": desc})
-            else:
-                new_conf = min(1.0, round(float(r["confidence_score"]) + 0.03, 2))
-                cursor.execute("""
-                    UPDATE user_daily_routines
-                    SET confidence_score = %s, last_observed_at = CURRENT_TIMESTAMP
-                    WHERE id = %s
-                """, (new_conf, r["id"]))
-                routines_analyzed.append({"routineId": r["id"], "name": r["routine_name"], "confidence": new_conf})
-
-    # 9. Detección adicional de gustos positivos
-    tastes_added = []
-    potential_tastes = [
-        ("orquídeas", "naturaleza"), ("piano", "musica"), ("cazuela", "cocina"),
-        ("chopin", "musica"), ("jardinería", "naturaleza"), ("caminata", "bienestar"),
-        ("acuarela", "arte"), ("lectura", "lectura"), ("poesía", "lectura"),
-        ("tango", "musica"), ("boleros", "musica"), ("ajedrez", "juegos")
-    ]
-    for taste_term, cat in potential_tastes:
-        if taste_term in user_text_combined:
-            t_id = f"tst_{uuid.uuid4().hex[:8]}"
-            cursor.execute("""
-                INSERT INTO tastes (id, user_id, name, category, is_active)
-                VALUES (%s, %s, %s, %s, 1)
-                ON DUPLICATE KEY UPDATE is_active = 1
-            """, (t_id, user_id, taste_term.capitalize(), cat))
-            if cursor.rowcount > 0:
-                tastes_added.append(taste_term.capitalize())
-
-    # 10. Persistir conversaciones_full, conversation_fragments y past_conversations
-    cursor.execute("""
-        INSERT INTO conversations_full (
-            id, user_id, duration_seconds, turns_json, full_transcript,
-            extracted_topics, named_entities, sentiment_trend
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'positivo')
-    """, (
-        srv_id, user_id, req.duration_seconds,
-        json.dumps(req.turns, ensure_ascii=False),
-        full_conversation_text,
-        json.dumps(extracted_topics + tastes_added, ensure_ascii=False),
-        json.dumps(named_entities or [c["name"] for c in contacts_analyzed], ensure_ascii=False)
-    ))
-
-    cursor.execute("""
-        INSERT INTO conversation_fragments (
-            id, user_id, server_conversation_id, key_topics, named_entities,
-            detected_mood, compact_summary, primary_tag, duration_seconds
-        ) VALUES (%s, %s, %s, %s, %s, 'amable', %s, %s, %s)
-    """, (
-        frag_id, user_id, srv_id,
-        json.dumps(extracted_topics + tastes_added, ensure_ascii=False),
-        json.dumps(named_entities or [c["name"] for c in contacts_analyzed], ensure_ascii=False),
-        summary_text, req.primary_tag, req.duration_seconds
-    ))
-
-    cursor.execute("""
-        INSERT INTO past_conversations (
-            id, user_id, title, date_label, duration_label, duration_seconds, summary, topic_tag
-        ) VALUES (%s, %s, %s, 'Hoy', %s, %s, %s, %s)
-    """, (
-        past_id, user_id, f"Charla con Fifo", f"{mins} min", req.duration_seconds, summary_text, req.primary_tag
-    ))
-
-    # 11. GraphRAG: Indexar Nodos de Conocimiento y Punteros a Chunks
-    try:
-        # A. Indexar contactos como nodos de tipo 'person' y registrar punteros a turnos
-        for c_info in contacts_analyzed:
-            c_name = c_info.get("name", "").strip()
-            if c_name:
-                knode_id = f"knode_{uuid.uuid4().hex[:8]}"
-                cursor.execute("""
-                    INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-                    VALUES (%s, %s, %s, 'person', %s, 1)
-                    ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
-                """, (knode_id, user_id, c_name, json.dumps({"role": c_info.get("role")}, ensure_ascii=False)))
-
-                # Punteros a chunks donde se menciona a la persona
-                for idx, t in enumerate(req.turns):
-                    t_text = t.get("text", t.get("content", ""))
-                    if c_name.lower() in t_text.lower():
-                        ment_id = f"kment_{uuid.uuid4().hex[:8]}"
-                        cursor.execute("""
-                            INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
-                            VALUES (%s, %s, %s, %s, %s, %s)
-                        """, (ment_id, user_id, knode_id, srv_id, idx, t_text[:250]))
-
-        # B. Indexar temas médicos, recetas y lugares
-        for topic in (extracted_topics + tastes_added):
-            t_clean = topic.strip()
-            if len(t_clean) >= 3:
-                e_type = "place" if any(p in t_clean.lower() for p in ["restaurante", "local", "farmacia", "parque", "café", "mercado", "plaza"]) else (
-                    "medical" if any(m in t_clean.lower() for m in ["doctor", "doctora", "receta", "pastilla", "presión", "salud", "remedio"]) else "concept"
-                )
-                knode_id = f"knode_{uuid.uuid4().hex[:8]}"
-                cursor.execute("""
-                    INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-                    VALUES (%s, %s, %s, %s, %s, 1)
-                    ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
-                """, (knode_id, user_id, t_clean, e_type, json.dumps({"source": "conversation"}, ensure_ascii=False)))
-
-                for idx, t in enumerate(req.turns):
-                    t_text = t.get("text", t.get("content", ""))
-                    if t_clean.lower() in t_text.lower():
-                        ment_id = f"kment_{uuid.uuid4().hex[:8]}"
-                        cursor.execute("""
-                            INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
-                            VALUES (%s, %s, %s, %s, %s, %s)
-                        """, (ment_id, user_id, knode_id, srv_id, idx, t_text[:250]))
-    except Exception as e:
-        print(f"[GraphRAG] Aviso al indexar nodos de conocimiento: {e}")
-
-    cursor.close()
-    conn.close()
-
-    return {
-        "status": "consolidated",
-        "userId": user_id,
-        "serverConversationId": srv_id,
-        "fragmentId": frag_id,
-        "updatedBioAi": bio_to_save,
-        "interestTags": merged_interest_tags,
-        "contactsAnalyzed": contacts_analyzed,
-        "contactsUpdated": contacts_analyzed,
-        "memoriesAdded": memories_added,
-        "tasteStoriesAdded": taste_stories_added,
-        "remindersAdded": reminders_added,
-        "routinesAnalyzed": routines_analyzed,
-        "anomaliesDetected": anomalies_detected,
-        "tastesAdded": tastes_added
-    }
 
 
 # -----------------------------------------------------------------------------
@@ -3083,7 +3081,7 @@ def delete_activity(activity_id: str):
 #  15. Portal Administrativo para Desarrolladores (/admin)
 # ==============================================================================
 
-@app.get("/admin/stats")
+@app.get("/admin/stats", dependencies=[Depends(require_admin_portal)])
 def get_admin_stats():
     """Retorna métricas del sistema para el portal de administración."""
     conn = get_db_connection()
@@ -3119,7 +3117,7 @@ def get_admin_stats():
     }
 
 
-@app.post("/dev/seed-mock-data")
+@app.post("/dev/seed-mock-data", dependencies=[Depends(require_admin_portal)])
 def seed_mock_data():
     """Siembra datos iniciales de prueba (usuarios, perfiles, gustos y actividades)."""
     conn = get_db_connection()

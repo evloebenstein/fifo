@@ -57,6 +57,13 @@ services:
       DB_PASSWORD: ${MYSQL_PASSWORD:-fifo_app_secret_2026}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Autenticación y superficie administrativa (ver backend/api/README.md)
+      FIFO_ENV: ${FIFO_ENV:-production}
+      FIFO_DEVICE_TOKEN: ${FIFO_DEVICE_TOKEN:-}
+      FIFO_ADMIN_TOKEN: ${FIFO_ADMIN_TOKEN:-}
+      FIFO_DEV_INSECURE_AUTH: ${FIFO_DEV_INSECURE_AUTH:-0}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
     volumes:
       - ./api:/app
     ports:

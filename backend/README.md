@@ -41,19 +41,18 @@ Provee sincronización de perfiles en tiempo real, autenticación y aprovisionam
 
 ---
 
-## 🔑 Aprovisionamiento y Autenticación con Google
+## 🔑 Aprovisionamiento y Autenticación
 
-La API expone endpoints para la sincronización y aprovisionamiento directo de usuarios autenticados mediante Google Sign-In desde la aplicación móvil:
+La autenticación falla cerrada: la identidad de Google se deriva del `id_token` verificado y la API de usuario exige el secreto del dispositivo de confianza.
 
-- `POST /auth/google` (o `POST /users`): Recibe las credenciales o datos verificados de la cuenta de Google (`email`, `full_name`, `avatar_url`).
-- **Aprovisionamiento Automático por IA:** Si el usuario no existe previamente en la base de datos, el backend:
-  1. Crea el registro en la tabla `users` con rol por defecto y estado activo.
-  2. Genera una biografía inicial empática y personalizada mediante IA.
-  3. Aprovisiona etiquetas de gustos sugeridas en `taste_stories` y `user_memories`.
-  4. Conecta al usuario con la red social comunitaria **Fifo Amigos**.
-- `GET /users`: Lista de usuarios disponibles para permitir la conmutación rápida de perfiles en la app.
-- `GET /users/{id}/profile`: Retorna el perfil completo, biografía sintetizada y recuerdos consolidados.
-- `GET /users/{id}/fifo-friends/recommendations`: Recomienda amistades afines basándose en la intersección de etiquetas de intereses compartidos.
+- `POST /auth/google`: recibe `id_token` y lo verifica contra Google (`sub`, `email`, `email_verified`). Ignora `google_id` y `email` del cuerpo; no fusiona cuentas por email (responde `409` si el correo ya existe).
+- `POST /auth/login`: exige la cabecera `X-Fifo-Device-Token` (secreto `FIFO_DEVICE_TOKEN`). Ya no existe login anónimo por nombre.
+- **Aprovisionamiento automático:** si el usuario no existe, el backend crea el registro en `users`, la biografía inicial, gustos sugeridos y su dispositivo.
+- `GET /users`: listado paginado (`limit`/`offset`) y minimizado (sin email ni contactos de emergencia), protegido por el mismo secreto de dispositivo.
+- `GET /users/{id}/profile`: retorna el perfil completo, biografía sintetizada y recuerdos consolidados.
+- `GET /users/{id}/fifo-friends/recommendations`: recomienda amistades afines por intereses compartidos.
+
+Variables relevantes: `FIFO_ENV` (`production` por defecto; `development` habilita `/admin` y `/dev`), `FIFO_DEVICE_TOKEN`, `FIFO_ADMIN_TOKEN`, `FIFO_DEV_INSECURE_AUTH` (solo local), `GOOGLE_CLIENT_ID` y `CORS_ALLOW_ORIGINS` (allowlist separada por comas).
 
 ---
 
