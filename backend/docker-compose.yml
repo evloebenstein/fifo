@@ -62,6 +62,8 @@ services:
       FIFO_DEVICE_TOKEN: ${FIFO_DEVICE_TOKEN:-}
       FIFO_ADMIN_TOKEN: ${FIFO_ADMIN_TOKEN:-}
       FIFO_DEV_INSECURE_AUTH: ${FIFO_DEV_INSECURE_AUTH:-0}
+      # OBLIGATORIO en producción: sin él, /auth/google falla cerrada (503)
+      # porque no se puede validar la audiencia del id_token de Google.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
     volumes:

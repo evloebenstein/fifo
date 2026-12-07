@@ -15,6 +15,7 @@ import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -348,6 +349,7 @@ def test_verify_missing_issuer_401(monkeypatch):
 @pytest.mark.parametrize("iss", ["accounts.google.com", "https://accounts.google.com"])
 def test_verify_accepts_both_google_issuers(monkeypatch, iss):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(iss=iss))
     claims = main.verify_google_id_token(FAKE_ID_TOKEN)
     assert claims["google_id"] == "1234567890"
@@ -362,7 +364,9 @@ def test_verify_wrong_audience_401(monkeypatch):
 
 
 def test_verify_audience_not_checked_when_client_id_unset(monkeypatch):
+    # Dev opt-in: an unset client id skips the audience check ONLY outside production.
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(aud="any-audience"))
     claims = main.verify_google_id_token(FAKE_ID_TOKEN)
     assert claims["google_id"] == "1234567890"
@@ -370,6 +374,7 @@ def test_verify_audience_not_checked_when_client_id_unset(monkeypatch):
 
 def test_verify_expired_token_401(monkeypatch):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(exp=int(time.time()) - 10))
     with pytest.raises(HTTPException) as ei:
         main.verify_google_id_token(FAKE_ID_TOKEN)
@@ -378,6 +383,7 @@ def test_verify_expired_token_401(monkeypatch):
 
 def test_verify_exp_equal_now_401(monkeypatch):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(exp=int(time.time())))
     with pytest.raises(HTTPException) as ei:
         main.verify_google_id_token(FAKE_ID_TOKEN)
@@ -387,6 +393,7 @@ def test_verify_exp_equal_now_401(monkeypatch):
 @pytest.mark.parametrize("exp", ["not-a-number", None, {}])
 def test_verify_invalid_exp_401(monkeypatch, exp):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(exp=exp))
     with pytest.raises(HTTPException) as ei:
         main.verify_google_id_token(FAKE_ID_TOKEN)
@@ -396,6 +403,7 @@ def test_verify_invalid_exp_401(monkeypatch, exp):
 @pytest.mark.parametrize("sub", ["", "   ", None, 12345])
 def test_verify_invalid_sub_401(monkeypatch, sub):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(sub=sub))
     with pytest.raises(HTTPException) as ei:
         main.verify_google_id_token(FAKE_ID_TOKEN)
@@ -469,6 +477,7 @@ def test_verify_transport_error_503(monkeypatch, exc):
 )
 def test_verify_email_verified_parsing(monkeypatch, raw, expected):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(email_verified=raw))
     claims = main.verify_google_id_token(FAKE_ID_TOKEN)
     assert claims["email_verified"] is expected
@@ -476,6 +485,7 @@ def test_verify_email_verified_parsing(monkeypatch, raw, expected):
 
 def test_verify_email_lowercased_and_stripped(monkeypatch):
     monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
     _install_opener(monkeypatch, payload=_tokeninfo_payload(email="  MiXeD@Example.COM  "))
     claims = main.verify_google_id_token(FAKE_ID_TOKEN)
     assert claims["email"] == "mixed@example.com"
@@ -558,3 +568,222 @@ def test_admin_routes_require_admin_portal():
 def test_auth_google_does_not_require_device_token():
     # Identity comes from the verified id_token, not the device secret.
     assert main.require_device_token not in _route_deps("/auth/google", "POST")
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / F1: audience validation fails closed in production when unset
+# --------------------------------------------------------------------------- #
+def test_verify_audience_unset_production_fails_closed_503(monkeypatch):
+    """Production + unset GOOGLE_CLIENT_ID must reject (503), never accept a
+    foreign-audience token. /auth/google is not device-gated, so this is the
+    only audience control in the default production deployment."""
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", True)
+    _install_opener(monkeypatch, payload=_tokeninfo_payload(aud="foreign-audience"))
+    with pytest.raises(HTTPException) as ei:
+        main.verify_google_id_token(FAKE_ID_TOKEN)
+    assert ei.value.status_code == 503
+
+
+@pytest.mark.parametrize("is_production", [True, False])
+def test_verify_wrong_audience_401_all_environments(monkeypatch, is_production):
+    """A configured client id rejects a mismatched audience in EVERY environment."""
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setattr(main, "IS_PRODUCTION", is_production)
+    _install_opener(monkeypatch, payload=_tokeninfo_payload(aud="someone-else"))
+    with pytest.raises(HTTPException) as ei:
+        main.verify_google_id_token(FAKE_ID_TOKEN)
+    assert ei.value.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / ADV-1(a): a deleted exp claim must not default to a future time
+# --------------------------------------------------------------------------- #
+def test_verify_missing_exp_401(monkeypatch):
+    """exp DELETED from the tokeninfo payload -> int(info.get('exp', 0)) == 0,
+    which is <= now, so the token is rejected. Mutating the default to now+3600
+    would let a token with no expiry through (this test goes red)."""
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
+    payload = json.loads(_tokeninfo_payload())
+    del payload["exp"]
+    _install_opener(monkeypatch, payload=json.dumps(payload).encode("utf-8"))
+    with pytest.raises(HTTPException) as ei:
+        main.verify_google_id_token(FAKE_ID_TOKEN)
+    assert ei.value.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / ADV-1(b): the id_token is percent-encoded into the tokeninfo URL
+# --------------------------------------------------------------------------- #
+def test_verify_token_url_percent_encodes_special_chars(monkeypatch):
+    """Reserved characters in the id_token must be percent-encoded with
+    quote(token, safe='') so they cannot split the query or alter the path.
+    Removing quote, or relaxing safe='' to safe='/', goes red here."""
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
+    fake = _install_opener(monkeypatch, payload=_tokeninfo_payload())
+    token = "abc&def#ghi/jkl+mno pqr"
+    main.verify_google_id_token(token)
+    assert fake.calls, "expected the tokeninfo opener to be called"
+    url = fake.calls[0]["url"]
+    assert url == TOKENINFO_PREFIX + urllib.parse.quote(token, safe="")
+    # Each reserved character is encoded, never passed raw.
+    for encoded in ("%26", "%23", "%2F", "%2B", "%20"):
+        assert encoded in url
+    assert "&def" not in url and "/jkl" not in url
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / F3: hostile tokeninfo bodies map to a clean 401, never a 500
+# --------------------------------------------------------------------------- #
+def test_verify_deep_nested_json_401(monkeypatch):
+    """Deeply nested JSON (under the size cap) raises RecursionError in the
+    parser; it must be caught and mapped to 401, not escape as a 500."""
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
+    depth = 10000  # over the C-scanner recursion limit, well under the byte cap
+    payload = (b"[" * depth) + b"0" + (b"]" * depth)
+    assert len(payload) <= main._MAX_TOKENINFO_BYTES
+    _install_opener(monkeypatch, payload=payload)
+    with pytest.raises(HTTPException) as ei:
+        main.verify_google_id_token(FAKE_ID_TOKEN)
+    assert ei.value.status_code == 401
+
+
+def test_verify_exp_infinity_401(monkeypatch):
+    """exp=Infinity parses to float('inf'); int(inf) raises OverflowError, which
+    must be caught and mapped to 401, not escape as a 500."""
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "")
+    monkeypatch.setattr(main, "IS_PRODUCTION", False)
+    _install_opener(monkeypatch, payload=_tokeninfo_payload(exp=float("inf")))
+    with pytest.raises(HTTPException) as ei:
+        main.verify_google_id_token(FAKE_ID_TOKEN)
+    assert ei.value.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / F4: an operator-set CORS "*" is stripped (never wildcard+credentials)
+# --------------------------------------------------------------------------- #
+def test_cors_wildcard_only_is_stripped():
+    assert main._parse_cors_origins("*") == []
+
+
+def test_cors_wildcard_mixed_is_dropped():
+    assert main._parse_cors_origins("*,https://app.example") == ["https://app.example"]
+    assert main._parse_cors_origins("https://app.example,*") == ["https://app.example"]
+    assert "*" not in main._parse_cors_origins("*,*")
+
+
+def test_cors_explicit_origins_preserved():
+    assert main._parse_cors_origins("https://a.example, https://b.example") == [
+        "https://a.example", "https://b.example"]
+
+
+def test_cors_empty_is_no_allowlist():
+    assert main._parse_cors_origins("") == []
+    assert main._parse_cors_origins("  ,  ") == []
+
+
+def test_cors_wildcard_never_yields_acao_star_with_credentials():
+    """End-to-end: with the operator allowlist '*', main's decision rule adds no
+    CORS middleware, so a cross-origin response carries no ACAO header at all
+    (certainly not '*' with credentials). Removing the '*' filter goes red."""
+    from starlette.applications import Starlette
+    from starlette.middleware.cors import CORSMiddleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    origins = main._parse_cors_origins("*")
+
+    def homepage(request):
+        return JSONResponse({"ok": True})
+
+    app = Starlette(routes=[Route("/", homepage)])
+
+    # Mirror main.py: only add CORS when the allowlist is non-empty.
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET"],
+            allow_headers=["Authorization"],
+        )
+    client = TestClient(app)
+    resp = client.get("/", headers={"Origin": "https://evil.example"})
+    assert resp.headers.get("access-control-allow-origin") != "*"
+    assert resp.headers.get("access-control-allow-credentials") != "true"
+    assert "access-control-allow-origin" not in resp.headers
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / F2: recall-context closes its connection even when the DB raises
+# --------------------------------------------------------------------------- #
+def test_recall_context_closes_connection_on_db_error(monkeypatch):
+    """A DB exception mid-handler must still close cursor+conn exactly once
+    (try/finally). Without the finally, both leak and this test goes red."""
+    cursor = mock.MagicMock()
+    cursor.execute.side_effect = RuntimeError("db blew up mid-handler")
+    conn = mock.MagicMock()
+    conn.cursor.return_value = cursor
+    monkeypatch.setattr(main, "get_db_connection", lambda: conn)
+    req = main.RecallContextRequest(query="algo")  # non-empty tokens -> first execute
+    with pytest.raises(RuntimeError):
+        main.recall_context_graph_rag("user-1", req)
+    cursor.close.assert_called_once()
+    conn.close.assert_called_once()
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 / F5: DB error details are never echoed to the client
+# --------------------------------------------------------------------------- #
+def test_health_check_db_error_does_not_leak_detail(monkeypatch):
+    def boom():
+        raise RuntimeError("secret-db-connection-detail")
+    monkeypatch.setattr(main, "get_db_connection", boom)
+    with pytest.raises(HTTPException) as ei:
+        main.health_check()
+    assert ei.value.status_code == 500
+    assert "secret-db-connection-detail" not in ei.value.detail
+
+
+def test_create_user_profile_db_error_does_not_leak_detail(monkeypatch):
+    cursor = mock.MagicMock()
+    cursor.execute.side_effect = RuntimeError("secret-profile-detail")
+    conn = mock.MagicMock()
+    conn.cursor.return_value = cursor
+    monkeypatch.setattr(main, "get_db_connection", lambda: conn)
+    req = main.UserCreateRequest(full_name="Test User")
+    with pytest.raises(HTTPException) as ei:
+        main.create_user_profile(req)
+    assert ei.value.status_code == 500
+    assert "secret-profile-detail" not in ei.value.detail
+
+
+def test_create_taste_story_db_error_does_not_leak_detail(monkeypatch):
+    cursor = mock.MagicMock()
+    cursor.execute.side_effect = main.MySQLError("secret-taste-detail")
+    conn = mock.MagicMock()
+    conn.cursor.return_value = cursor
+    monkeypatch.setattr(main, "get_db_connection", lambda: conn)
+    req = main.TasteStoryCreateRequest(title="T", subtitle="S", description="D")
+    with pytest.raises(HTTPException) as ei:
+        main.create_taste_story("user-1", req)
+    assert ei.value.status_code == 400
+    assert "secret-taste-detail" not in ei.value.detail
+
+
+def test_publish_social_post_db_error_does_not_leak_detail(monkeypatch):
+    cursor = mock.MagicMock()
+    cursor.fetchone.return_value = {"full_name": "Test User", "estimated_age": 70}
+    cursor.execute.side_effect = [None, main.MySQLError("secret-post-detail")]
+    conn = mock.MagicMock()
+    conn.cursor.return_value = cursor
+    monkeypatch.setattr(main, "get_db_connection", lambda: conn)
+    req = main.SocialPostCreateRequest(content="Hola")
+    with pytest.raises(HTTPException) as ei:
+        main.publish_social_post("user-1", req)
+    assert ei.value.status_code == 400
+    assert "secret-post-detail" not in ei.value.detail

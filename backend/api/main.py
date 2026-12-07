@@ -51,13 +51,20 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 
 CURRENT_YEAR = datetime.date.today().year
 
+
+def _parse_cors_origins(raw: str) -> List[str]:
+    """Allowlist explícita de orígenes CORS. El literal '*' se descarta: un
+    comodín nunca se combina con allow_credentials=True. Vacía = sin CORS."""
+    return [
+        origin.strip()
+        for origin in raw.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
+
+
 # Allowlist explícita de orígenes CORS. Vacía = sin CORS (mismo origen).
 # Nunca se combina "*" con allow_credentials=True.
-CORS_ALLOW_ORIGINS = [
-    origin.strip()
-    for origin in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
-    if origin.strip()
-]
+CORS_ALLOW_ORIGINS = _parse_cors_origins(os.getenv("CORS_ALLOW_ORIGINS", ""))
 if CORS_ALLOW_ORIGINS:
     app.add_middleware(
         CORSMiddleware,
@@ -138,22 +145,27 @@ def verify_google_id_token(id_token: str) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Token de Google inválido")
     try:
         info = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise HTTPException(status_code=401, detail="Token de Google inválido")
     if not isinstance(info, dict):
         raise HTTPException(status_code=401, detail="Token de Google inválido")
 
     if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
         raise HTTPException(status_code=401, detail="Emisor del token no válido")
-    if GOOGLE_CLIENT_ID and info.get("aud") != GOOGLE_CLIENT_ID:
-        raise HTTPException(status_code=401, detail="Audiencia del token no válida")
+    if GOOGLE_CLIENT_ID:
+        if info.get("aud") != GOOGLE_CLIENT_ID:
+            raise HTTPException(status_code=401, detail="Audiencia del token no válida")
+    elif IS_PRODUCTION:
+        # Sin audiencia configurada no se puede confiar el token en producción:
+        # falla cerrada (503). En desarrollo se omite la comprobación (opt-in).
+        raise HTTPException(status_code=503, detail="Validación de audiencia no configurada")
 
     subject = info.get("sub")
     if not isinstance(subject, str) or not subject.strip():
         raise HTTPException(status_code=401, detail="Token de Google inválido")
     try:
         expires_at = int(info.get("exp", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=401, detail="Token de Google inválido")
     if expires_at <= int(time.time()):
         raise HTTPException(status_code=401, detail="Token de Google expirado")
@@ -632,8 +644,8 @@ def health_check():
                 "conversation_fragments": frags_cnt
             }
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Database connection error: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Error de conexión a la base de datos")
 
 
 @app.get("/users", dependencies=[Depends(require_device_token)])
@@ -891,10 +903,10 @@ def create_user_profile(req: UserCreateRequest):
         cursor.close()
         conn.close()
         raise
-    except Exception as e:
+    except Exception:
         cursor.close()
         conn.close()
-        raise HTTPException(status_code=500, detail=f"Error creando perfil de usuario: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error creando perfil de usuario")
 
 
 @app.post("/auth/login", dependencies=[Depends(require_device_token)])
@@ -1236,10 +1248,10 @@ def create_taste_story(user_id: str, req: TasteStoryCreateRequest):
             1 if req.explicit_consent else 0,
             req.privacy_level, req.learned_from
         ))
-    except MySQLError as e:
+    except MySQLError:
         cursor.close()
         conn.close()
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="No se pudo guardar la historia")
     cursor.close()
     conn.close()
     return {"status": "created", "id": story_id}
@@ -1272,10 +1284,10 @@ def publish_social_post(user_id: str, req: SocialPostCreateRequest):
             1 if req.explicit_consent else 0,
             req.accent_color_hex
         ))
-    except MySQLError as e:
+    except MySQLError:
         cursor.close()
         conn.close()
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="No se pudo publicar la entrada")
     cursor.close()
     conn.close()
     return {"status": "published", "id": post_id, "author": first_name}
@@ -2399,173 +2411,174 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
     """
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
-    raw_query = req.query.strip()
-    query_lower = raw_query.lower()
+    try:
+        raw_query = req.query.strip()
+        query_lower = raw_query.lower()
 
-    stop_words = {
-        "el", "la", "los", "las", "un", "una", "de", "del", "a", "al", "en", "con",
-        "por", "para", "que", "es", "fue", "como", "hace", "donde", "cual", "mi", "mis",
-        "tu", "tus", "su", "sus", "te", "acuerdas", "mencioné", "mencione", "dijo",
-        "dije", "qué", "que", "cuál", "cual", "quién", "quien", "año", "pasado", "ayer",
-        "sobre", "algo", "cierta", "cierto", "día", "dia", "hora"
-    }
-    tokens = [w for w in re.split(r"[^\wáéíóúñ]+", query_lower) if len(w) >= 3 and w not in stop_words]
+        stop_words = {
+            "el", "la", "los", "las", "un", "una", "de", "del", "a", "al", "en", "con",
+            "por", "para", "que", "es", "fue", "como", "hace", "donde", "cual", "mi", "mis",
+            "tu", "tus", "su", "sus", "te", "acuerdas", "mencioné", "mencione", "dijo",
+            "dije", "qué", "que", "cuál", "cual", "quién", "quien", "año", "pasado", "ayer",
+            "sobre", "algo", "cierta", "cierto", "día", "dia", "hora"
+        }
+        tokens = [w for w in re.split(r"[^\wáéíóúñ]+", query_lower) if len(w) >= 3 and w not in stop_words]
 
-    relevant_excerpts = []
-    found_entities = set()
-    conversations_searched = 0
+        relevant_excerpts = []
+        found_entities = set()
+        conversations_searched = 0
 
-    # 1. BÚSQUEDA EN NODOS DE CONOCIMIENTO (El Árbol GraphRAG)
-    matched_nodes = []
-    if tokens:
-        token_clause = " OR ".join(["LOWER(name) LIKE %s" for _ in tokens])
-        params = [user_id] + [f"%{t}%" for t in tokens]
-        cursor.execute(f"""
-            SELECT id, name, entity_type, metadata_json, mention_count
-            FROM knowledge_nodes
-            WHERE user_id = %s AND ({token_clause})
-            ORDER BY mention_count DESC
-            LIMIT 6
-        """, params)
-        matched_nodes = cursor.fetchall()
+        # 1. BÚSQUEDA EN NODOS DE CONOCIMIENTO (El Árbol GraphRAG)
+        matched_nodes = []
+        if tokens:
+            token_clause = " OR ".join(["LOWER(name) LIKE %s" for _ in tokens])
+            params = [user_id] + [f"%{t}%" for t in tokens]
+            cursor.execute(f"""
+                SELECT id, name, entity_type, metadata_json, mention_count
+                FROM knowledge_nodes
+                WHERE user_id = %s AND ({token_clause})
+                ORDER BY mention_count DESC
+                LIMIT 6
+            """, params)
+            matched_nodes = cursor.fetchall()
 
-    # Si no hubo match por tokens, intentar búsqueda en personas relacionales
-    if not matched_nodes and tokens:
-        p_clause = " OR ".join(["LOWER(contact_name) LIKE %s OR LOWER(relationship_role) LIKE %s" for _ in tokens])
-        p_params = [user_id] + [f"%{t}%" for t in tokens for _ in range(2)]
-        cursor.execute(f"""
-            SELECT id, contact_name AS name, 'person' AS entity_type, contextual_memory, linked_conversation_ids
-            FROM user_contacts_relational
-            WHERE user_id = %s AND ({p_clause})
-            LIMIT 4
-        """, p_params)
-        for c in cursor.fetchall():
-            matched_nodes.append({
-                "id": c["id"],
-                "name": c["name"],
-                "entity_type": "person",
-                "metadata_json": json.dumps({"contextual_memory": c.get("contextual_memory")}),
-                "mention_count": 1
-            })
+        # Si no hubo match por tokens, intentar búsqueda en personas relacionales
+        if not matched_nodes and tokens:
+            p_clause = " OR ".join(["LOWER(contact_name) LIKE %s OR LOWER(relationship_role) LIKE %s" for _ in tokens])
+            p_params = [user_id] + [f"%{t}%" for t in tokens for _ in range(2)]
+            cursor.execute(f"""
+                SELECT id, contact_name AS name, 'person' AS entity_type, contextual_memory, linked_conversation_ids
+                FROM user_contacts_relational
+                WHERE user_id = %s AND ({p_clause})
+                LIMIT 4
+            """, p_params)
+            for c in cursor.fetchall():
+                matched_nodes.append({
+                    "id": c["id"],
+                    "name": c["name"],
+                    "entity_type": "person",
+                    "metadata_json": json.dumps({"contextual_memory": c.get("contextual_memory")}),
+                    "mention_count": 1
+                })
 
-    # 2. SEGUIMIENTO DE PUNTEROS A CHUNKS CON VENTANA DESLIZANTE (Sliding Window)
-    processed_convs = set()
-    for node in matched_nodes:
-        n_id = node["id"]
-        n_name = node["name"]
-        n_type = node["entity_type"]
-        found_entities.add(f"{n_name} ({n_type})")
+        # 2. SEGUIMIENTO DE PUNTEROS A CHUNKS CON VENTANA DESLIZANTE (Sliding Window)
+        processed_convs = set()
+        for node in matched_nodes:
+            n_id = node["id"]
+            n_name = node["name"]
+            n_type = node["entity_type"]
+            found_entities.add(f"{n_name} ({n_type})")
 
-        # Buscar punteros a chunks en knowledge_node_mentions
-        cursor.execute("""
-            SELECT conversation_id, chunk_index, snippet_text
-            FROM knowledge_node_mentions
-            WHERE node_id = %s
-            ORDER BY mentioned_at DESC
-            LIMIT 4
-        """, (n_id,))
-        mentions = cursor.fetchall()
-
-        # Si no hay en knowledge_node_mentions, buscar en contact_conversation_mentions
-        if not mentions:
+            # Buscar punteros a chunks en knowledge_node_mentions
             cursor.execute("""
-                SELECT conversation_id, 0 AS chunk_index, snippet_mention AS snippet_text
-                FROM contact_conversation_mentions
-                WHERE contact_id = %s
+                SELECT conversation_id, chunk_index, snippet_text
+                FROM knowledge_node_mentions
+                WHERE node_id = %s
                 ORDER BY mentioned_at DESC
                 LIMIT 4
             """, (n_id,))
             mentions = cursor.fetchall()
 
-        for m in mentions:
-            conv_id = m["conversation_id"]
-            chunk_idx = m["chunk_index"]
-            processed_convs.add(conv_id)
+            # Si no hay en knowledge_node_mentions, buscar en contact_conversation_mentions
+            if not mentions:
+                cursor.execute("""
+                    SELECT conversation_id, 0 AS chunk_index, snippet_mention AS snippet_text
+                    FROM contact_conversation_mentions
+                    WHERE contact_id = %s
+                    ORDER BY mentioned_at DESC
+                    LIMIT 4
+                """, (n_id,))
+                mentions = cursor.fetchall()
 
-            # Cargar la conversación completa para aplicar Sliding Window
-            cursor.execute("SELECT turns_json, full_transcript, started_at FROM conversations_full WHERE id = %s", (conv_id,))
-            conv_row = cursor.fetchone()
-            if conv_row:
-                turns = parse_json_col(conv_row.get("turns_json"), [])
-                date_str = str(conv_row.get("started_at", "en una charla pasada"))[:10]
-                if turns and 0 <= chunk_idx < len(turns):
-                    # Ventana deslizante: turno anterior, turno actual, turno posterior
-                    start_i = max(0, chunk_idx - 1)
-                    end_i = min(len(turns), chunk_idx + 2)
-                    window_turns = turns[start_i:end_i]
-                    window_text = " | ".join([
-                        f"{t.get('role', t.get('speaker', 'interlocutor'))}: {t.get('text', t.get('content', ''))}"
-                        for t in window_turns
-                    ])
-                    relevant_excerpts.append(f"[{date_str}] Charla con mención de {n_name} ({n_type}): {window_text}")
-                elif m.get("snippet_text"):
-                    relevant_excerpts.append(f"[{date_str}] Registro de {n_name} ({n_type}): {m['snippet_text']}")
+            for m in mentions:
+                conv_id = m["conversation_id"]
+                chunk_idx = m["chunk_index"]
+                processed_convs.add(conv_id)
 
-    # 3. FALLBACK: Búsqueda en fragmentos compactos y recuerdos persistentes si no hubo coincidencia en grafo
-    if not relevant_excerpts:
-        cursor.execute("""
-            SELECT compact_summary, primary_tag, key_topics, named_entities, recorded_at
-            FROM conversation_fragments
-            WHERE user_id = %s
-            ORDER BY recorded_at DESC
-            LIMIT 5
-        """, (user_id,))
-        frags = cursor.fetchall()
-        for f in frags:
-            f_summary = f.get("compact_summary", "")
-            f_tag = f.get("primary_tag", "")
-            f_topics = parse_json_col(f.get("key_topics"), [])
-            f_entities = parse_json_col(f.get("named_entities"), [])
-            f_text = f"{f_summary} {f_tag} {' '.join(f_topics)} {' '.join(f_entities)}".lower()
-            if any(t in f_text for t in tokens) or not tokens:
-                relevant_excerpts.append(f"Fragmento ({f_tag}): {f_summary}")
-                found_entities.update(f_entities)
-                processed_convs.add(f.get("recorded_at"))
+                # Cargar la conversación completa para aplicar Sliding Window
+                cursor.execute("SELECT turns_json, full_transcript, started_at FROM conversations_full WHERE id = %s", (conv_id,))
+                conv_row = cursor.fetchone()
+                if conv_row:
+                    turns = parse_json_col(conv_row.get("turns_json"), [])
+                    date_str = str(conv_row.get("started_at", "en una charla pasada"))[:10]
+                    if turns and 0 <= chunk_idx < len(turns):
+                        # Ventana deslizante: turno anterior, turno actual, turno posterior
+                        start_i = max(0, chunk_idx - 1)
+                        end_i = min(len(turns), chunk_idx + 2)
+                        window_turns = turns[start_i:end_i]
+                        window_text = " | ".join([
+                            f"{t.get('role', t.get('speaker', 'interlocutor'))}: {t.get('text', t.get('content', ''))}"
+                            for t in window_turns
+                        ])
+                        relevant_excerpts.append(f"[{date_str}] Charla con mención de {n_name} ({n_type}): {window_text}")
+                    elif m.get("snippet_text"):
+                        relevant_excerpts.append(f"[{date_str}] Registro de {n_name} ({n_type}): {m['snippet_text']}")
 
-    # Buscar en recuerdos persistentes (memories)
-    cursor.execute("SELECT title, detail, learned_date_label FROM memories WHERE user_id = %s", (user_id,))
-    mems = cursor.fetchall()
-    for mem in mems:
-        m_text = f"{mem['title']} {mem['detail']}".lower()
-        if any(t in m_text for t in tokens):
-            relevant_excerpts.append(f"Recuerdo '{mem['title']}': {mem['detail']}")
-            found_entities.add(mem['title'])
+        # 3. FALLBACK: Búsqueda en fragmentos compactos y recuerdos persistentes si no hubo coincidencia en grafo
+        if not relevant_excerpts:
+            cursor.execute("""
+                SELECT compact_summary, primary_tag, key_topics, named_entities, recorded_at
+                FROM conversation_fragments
+                WHERE user_id = %s
+                ORDER BY recorded_at DESC
+                LIMIT 5
+            """, (user_id,))
+            frags = cursor.fetchall()
+            for f in frags:
+                f_summary = f.get("compact_summary", "")
+                f_tag = f.get("primary_tag", "")
+                f_topics = parse_json_col(f.get("key_topics"), [])
+                f_entities = parse_json_col(f.get("named_entities"), [])
+                f_text = f"{f_summary} {f_tag} {' '.join(f_topics)} {' '.join(f_entities)}".lower()
+                if any(t in f_text for t in tokens) or not tokens:
+                    relevant_excerpts.append(f"Fragmento ({f_tag}): {f_summary}")
+                    found_entities.update(f_entities)
+                    processed_convs.add(f.get("recorded_at"))
 
-    conversations_searched = len(processed_convs) or len(relevant_excerpts)
+        # Buscar en recuerdos persistentes (memories)
+        cursor.execute("SELECT title, detail, learned_date_label FROM memories WHERE user_id = %s", (user_id,))
+        mems = cursor.fetchall()
+        for mem in mems:
+            m_text = f"{mem['title']} {mem['detail']}".lower()
+            if any(t in m_text for t in tokens):
+                relevant_excerpts.append(f"Recuerdo '{mem['title']}': {mem['detail']}")
+                found_entities.add(mem['title'])
 
-    # 4. ANÁLISIS DE ESPACIOS EN BLANCO Y SÍNTESIS FACTUAL
-    if not relevant_excerpts:
-        synthesized = (
-            f"Revisé minuciosamente la base de datos de memoria y registros de conversaciones pasadas, "
-            f"y no encontré que hayamos conversado sobre '{raw_query}'. No tengo registrado este tema todavía."
-        )
-    else:
-        # Detectar lagunas específicas preguntadas por el usuario
-        gap_notes = []
-        combined_text = " ".join(relevant_excerpts).lower()
-        if any(w in query_lower for w in ["ropa", "vestida", "vestido", "llevaba", "puesta", "puesto"]):
-            if not any(w in combined_text for w in ["vestido", "falda", "camisa", "pantalón", "blusa", "ropa", "chaqueta", "abrigo", "color"]):
-                gap_notes.append("Laguna de información detectada: El usuario preguntó por la vestimenta o ropa, pero en las conversaciones registradas no se mencionó qué ropa llevaba.")
-        if any(w in query_lower for w in ["receta", "dosis", "antes o después", "ayunas", "pastilla"]):
-            if any(w in combined_text for w in ["médico", "doctor", "doctora", "receta", "pastilla", "enalapril"]):
-                if not any(w in combined_text for w in ["antes de comer", "después de comer", "ayunas", "almuerzo"]):
-                    gap_notes.append("Laguna de información detectada: Se conversó sobre la consulta médica o indicación, pero no se detalló si la toma debía ser antes o después de los alimentos.")
-        if any(w in query_lower for w in ["sigue abierto", "sigue funcionando", "cerró", "cerrado", "horario actual"]):
-            gap_notes.append("Nota de frescura: La memoria registra el nombre y lugar del establecimiento en el pasado, pero para verificar si sigue abierto actualmente se requiere consultar fuentes externas en internet.")
+        conversations_searched = len(processed_convs) or len(relevant_excerpts)
 
-        synthesized = "Contexto recuperado de la memoria del usuario:\n" + "\n".join([f"• {e}" for e in relevant_excerpts[:4]])
-        if gap_notes:
-            synthesized += "\n\nAnálisis de lagunas / espacios en blanco:\n" + "\n".join([f"⚠ {g}" for g in gap_notes])
+        # 4. ANÁLISIS DE ESPACIOS EN BLANCO Y SÍNTESIS FACTUAL
+        if not relevant_excerpts:
+            synthesized = (
+                f"Revisé minuciosamente la base de datos de memoria y registros de conversaciones pasadas, "
+                f"y no encontré que hayamos conversado sobre '{raw_query}'. No tengo registrado este tema todavía."
+            )
+        else:
+            # Detectar lagunas específicas preguntadas por el usuario
+            gap_notes = []
+            combined_text = " ".join(relevant_excerpts).lower()
+            if any(w in query_lower for w in ["ropa", "vestida", "vestido", "llevaba", "puesta", "puesto"]):
+                if not any(w in combined_text for w in ["vestido", "falda", "camisa", "pantalón", "blusa", "ropa", "chaqueta", "abrigo", "color"]):
+                    gap_notes.append("Laguna de información detectada: El usuario preguntó por la vestimenta o ropa, pero en las conversaciones registradas no se mencionó qué ropa llevaba.")
+            if any(w in query_lower for w in ["receta", "dosis", "antes o después", "ayunas", "pastilla"]):
+                if any(w in combined_text for w in ["médico", "doctor", "doctora", "receta", "pastilla", "enalapril"]):
+                    if not any(w in combined_text for w in ["antes de comer", "después de comer", "ayunas", "almuerzo"]):
+                        gap_notes.append("Laguna de información detectada: Se conversó sobre la consulta médica o indicación, pero no se detalló si la toma debía ser antes o después de los alimentos.")
+            if any(w in query_lower for w in ["sigue abierto", "sigue funcionando", "cerró", "cerrado", "horario actual"]):
+                gap_notes.append("Nota de frescura: La memoria registra el nombre y lugar del establecimiento en el pasado, pero para verificar si sigue abierto actualmente se requiere consultar fuentes externas en internet.")
 
-    cursor.close()
-    conn.close()
+            synthesized = "Contexto recuperado de la memoria del usuario:\n" + "\n".join([f"• {e}" for e in relevant_excerpts[:4]])
+            if gap_notes:
+                synthesized += "\n\nAnálisis de lagunas / espacios en blanco:\n" + "\n".join([f"⚠ {g}" for g in gap_notes])
 
-    return {
-        "relevantExcerpts": relevant_excerpts[:5],
-        "foundEntities": list(found_entities),
-        "synthesizedContext": synthesized,
-        "conversationsSearched": conversations_searched
-    }
+        return {
+            "relevantExcerpts": relevant_excerpts[:5],
+            "foundEntities": list(found_entities),
+            "synthesizedContext": synthesized,
+            "conversationsSearched": conversations_searched
+        }
+    finally:
+        cursor.close()
+        conn.close()
 
 
 # -----------------------------------------------------------------------------
