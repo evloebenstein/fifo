@@ -26,6 +26,45 @@ val groqKey: String = localProps.getProperty("GROQ_API_KEY")
     ?: (project.findProperty("GROQ_API_KEY") as? String)
     ?: System.getenv("GROQ_API_KEY") ?: ""
 
+// Escapa un valor para incrustarlo como literal String en BuildConfig.
+fun quotedForBuildConfig(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\n", "\\n").replace("\r", "\\r") + "\""
+
+// Google OAuth WEB client id (client_type 3) para pedir ID tokens verificables.
+// Se lee de google-services.json si está presente; NUNCA depende de recursos
+// generados por Firebase (R.string.default_web_client_id), para compilar en CI
+// aunque ese archivo no exista. Cadena de respaldo igual que las API keys.
+val googleWebClientId: String = run {
+    val gsFile = file("google-services.json")
+    var fromGoogleServices = ""
+    if (gsFile.exists()) {
+        try {
+            val root = groovy.json.JsonSlurper().parseText(gsFile.readText()) as? Map<*, *>
+            val clients = root?.get("client") as? List<*>
+            val firstClient = clients?.firstOrNull() as? Map<*, *>
+            val oauthClients = firstClient?.get("oauth_client") as? List<*>
+            val webClient = oauthClients?.firstOrNull { entry ->
+                (entry as? Map<*, *>)?.get("client_type")?.toString() == "3"
+            } as? Map<*, *>
+            fromGoogleServices = webClient?.get("client_id") as? String ?: ""
+        } catch (e: Exception) {
+            fromGoogleServices = ""
+        }
+    }
+    fromGoogleServices.ifBlank {
+        localProps.getProperty("GOOGLE_WEB_CLIENT_ID")
+            ?: (project.findProperty("GOOGLE_WEB_CLIENT_ID") as? String)
+            ?: System.getenv("GOOGLE_WEB_CLIENT_ID") ?: ""
+    }
+}
+
+// Token de dispositivo compartido para los endpoints del backend que exigen
+// la cabecera X-Fifo-Device-Token (GET /users, POST /auth/login).
+val fifoDeviceToken: String = localProps.getProperty("FIFO_DEVICE_TOKEN")
+    ?: (project.findProperty("FIFO_DEVICE_TOKEN") as? String)
+    ?: System.getenv("FIFO_DEVICE_TOKEN") ?: ""
+
 android {
     namespace = "com.fifo.voicepipeline"
     compileSdk = 34
@@ -39,6 +78,8 @@ android {
 
         buildConfigField("String", "OPENAI_API_KEY", "\"$openAiKey\"")
         buildConfigField("String", "GROQ_API_KEY", "\"$groqKey\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", quotedForBuildConfig(googleWebClientId))
+        buildConfigField("String", "FIFO_DEVICE_TOKEN", quotedForBuildConfig(fifoDeviceToken))
         // Flag de una release: apagado en debug, encendido en release (ver buildTypes).
         buildConfigField("boolean", "VOICE_SESSION_ENABLED", "false")
     }
@@ -114,4 +155,9 @@ dependencies {
     // ── Testing ─────────────────────────────────────
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    // org.json real para tests JVM: los adaptadores usan org.json, cuyo stub de
+    // android.jar devuelve valores por defecto y no permite afirmar payloads.
+    testImplementation("org.json:json:20231013")
+    // Servidor HTTP local para probar la frontera de red (cabeceras y payloads).
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

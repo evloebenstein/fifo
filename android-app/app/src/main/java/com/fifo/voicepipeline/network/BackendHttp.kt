@@ -1,8 +1,10 @@
 package com.fifo.voicepipeline.network
 
 import android.util.Log
+import com.fifo.voicepipeline.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Interceptor
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,23 +16,57 @@ import java.util.concurrent.TimeUnit
 
 internal const val FIFO_BACKEND_TAG = "FifoBackendClient"
 
+/** Cabecera que solo se añade a GET /users y POST /auth/login, los únicos endpoints que la exigen. */
+internal const val DEVICE_TOKEN_HEADER = "X-Fifo-Device-Token"
+
 /**
  * Transporte HTTP compartido por los adaptadores del backend propio.
  *
  * Es dueño del `OkHttpClient`, del `Content-Type` JSON y de la `baseUrl`
  * mutable (USB/emulador). Los adaptadores no crean clientes ni conocen
  * timeouts; solo arman la ruta y el payload de su dominio.
+ *
+ * El token de dispositivo se inyecta por constructor (por defecto desde
+ * `BuildConfig`) para poder probar la cabecera sin estado global. Nunca se
+ * registra su valor.
  */
-internal class BackendHttp {
+internal class BackendHttp(
+    private val deviceToken: String = BuildConfig.FIFO_DEVICE_TOKEN
+) {
 
     @Volatile
     var baseUrl: String = "http://127.0.0.1:8090"
 
+    // El backend es un host fijo (loopback/LAN) y no debe redirigir: ante una
+    // 3xx se falla cerrada en lugar de seguir a otro destino.
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(deviceTokenInterceptor())
         .build()
+
+    /**
+     * Añade `X-Fifo-Device-Token` solo a las rutas protegidas cuando el token
+     * está configurado; con token vacío no añade cabecera (CI sin
+     * local.properties). El valor del token nunca se registra.
+     */
+    private fun deviceTokenInterceptor(): Interceptor = Interceptor { chain ->
+        val original = chain.request()
+        val request = if (deviceToken.isNotBlank() && requiresDeviceToken(original)) {
+            original.newBuilder().header(DEVICE_TOKEN_HEADER, deviceToken).build()
+        } else {
+            original
+        }
+        chain.proceed(request)
+    }
+
+    /** Solo GET /users y POST /auth/login exigen el secreto de dispositivo. */
+    private fun requiresDeviceToken(request: Request): Boolean =
+        (request.method == "GET" && request.url.encodedPath == "/users") ||
+            (request.method == "POST" && request.url.encodedPath == "/auth/login")
 
     val jsonMediaType: MediaType = "application/json; charset=utf-8".toMediaType()
 

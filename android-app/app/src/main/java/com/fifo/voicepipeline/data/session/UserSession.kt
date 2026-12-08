@@ -67,8 +67,17 @@ class UserSession(
         syncFromBackend(newUserId)
     }
 
-    /** Autenticación / registro transparente con cuenta de Google. */
+    /**
+     * Autenticación / registro con cuenta de Google.
+     *
+     * Solo un ID token verificado de Google ([idToken]) autentica contra el
+     * backend; la identidad remota la deriva el backend del token, nunca el
+     * cliente. Sin token (onboarding manual o AccountPicker del sistema) el
+     * perfil es exclusivamente local: no se afirma ninguna identidad fabricada
+     * ante `/auth/google`. [googleId]/[email] se usan solo para el clave local.
+     */
     suspend fun loginWithGoogle(
+        idToken: String? = null,
         googleId: String,
         email: String,
         fullName: String,
@@ -77,14 +86,17 @@ class UserSession(
         city: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val result = FifoBackendClient.authenticateGoogleUser(
-                googleId = googleId,
-                email = email,
-                fullName = fullName,
-                avatarUrl = avatarUrl,
-                estimatedAge = estimatedAge,
-                city = city
-            )
+            val result = if (!idToken.isNullOrBlank()) {
+                FifoBackendClient.authenticateGoogleUser(
+                    idToken = idToken,
+                    fullName = fullName,
+                    avatarUrl = avatarUrl,
+                    estimatedAge = estimatedAge,
+                    city = city
+                )
+            } else {
+                null
+            }
             val effectiveUserId = result?.userId ?: ("usr_g_" + googleId.takeLast(6))
             prefs.edit()
                 .putString(KEY_ACTIVE_USER, effectiveUserId)

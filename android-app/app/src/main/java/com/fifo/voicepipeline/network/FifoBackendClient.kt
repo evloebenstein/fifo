@@ -97,13 +97,12 @@ object FifoBackendClient {
         accountAdapter.putInterestTags(userId, tags)
 
     suspend fun authenticateGoogleUser(
-        googleId: String,
-        email: String,
-        fullName: String,
+        idToken: String,
+        fullName: String? = null,
         avatarUrl: String? = null,
         estimatedAge: Int? = null,
         city: String? = null
-    ) = accountAdapter.authenticateGoogleUser(googleId, email, fullName, avatarUrl, estimatedAge, city)
+    ) = accountAdapter.authenticateGoogleUser(idToken, fullName, avatarUrl, estimatedAge, city)
 
     suspend fun createUserProfile(
         fullName: String,
