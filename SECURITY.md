@@ -59,9 +59,10 @@ reconocer a una persona y se trata como **dato biométrico sensible**:
 - **Consentimiento como puerta, no como aviso.** `ConsentAwareVoiceProfileStore`
   no lee perfiles ni permite enrolar sin consentimiento vigente. Retirarlo
   bloquea la lectura y el enrolamiento, pero **nunca** impide borrar.
-- **Sin sincronización con el backend.** Los embeddings no se suben. El backend
-  actual no tiene autenticación real; enviar biometría sería peor que no tener
-  la función.
+- **Sin sincronización con el backend.** Los embeddings no se suben. Aunque la
+  API de usuario exige ahora el secreto del dispositivo (`X-Fifo-Device-Token`),
+  la biometría sigue siendo local: enviarla multiplicaría el riesgo sin aportar
+  nada al producto.
 - **Versionado por modelo.** Cada perfil lleva `modelId`; al cambiar de extractor
   los perfiles viejos se ignoran en vez de comparar vectores incompatibles.
 - **La voz no es una llave.** Ninguna llamada, pago, cambio de configuración ni
