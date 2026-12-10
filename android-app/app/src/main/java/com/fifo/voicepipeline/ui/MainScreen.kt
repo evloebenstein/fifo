@@ -108,7 +108,7 @@ fun MainScreen(
                         )
                         if (existingUserId != null) {
                             coroutineScope.launch {
-                                sessionState.switchUserProfile(existingUserId)
+                                sessionState.completeWelcomeGoogleSignIn(googleUser, existingUserId)
                             }
                             userName = googleUser.fullName
                             prefs.edit().putBoolean("has_completed_setup", true).apply()
