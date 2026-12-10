@@ -9,6 +9,7 @@ import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.RelationalGraphModule
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
 import com.fifo.voicepipeline.data.session.ContinuousListeningState
+import com.fifo.voicepipeline.data.session.SessionPort
 import com.fifo.voicepipeline.data.session.UserSession
 import com.fifo.voicepipeline.telephony.CallStateCoordinator
 import com.fifo.voicepipeline.ui.components.GoogleUserData
@@ -61,10 +62,72 @@ internal suspend fun performWelcomeGoogleSignIn(
  * Proyección de la sesión: perfil activo, login y cambio de perfil.
  * La usan la pantalla principal, el login y el diálogo de Google.
  */
-class SessionStateHolder(
-    private val session: UserSession,
+class SessionStateHolder internal constructor(
+    private val session: SessionPort,
     identity: UserIdentityModule
 ) {
+    /**
+     * Constructor de producción: adapta el dueño real [UserSession] al puerto
+     * estrecho [SessionPort]. Es un reenvío puro, sin lógica nueva; los call sites
+     * (`MainScreen`, `LoginScreen`, `GoogleSignInDialog`) siguen pasando
+     * `graph.session` sin cambios. La costura del puerto permite que una prueba
+     * JVM construya el holder con un doble observable de la sesión y ejercite la
+     * delegación real de `completeWelcomeGoogleSignIn`.
+     */
+    constructor(userSession: UserSession, identity: UserIdentityModule) : this(
+        session = object : SessionPort {
+            override fun findUserByEmailOrId(email: String, googleId: String): String? =
+                userSession.findUserByEmailOrId(email, googleId)
+
+            override fun switchUserProfile(newUserId: String) =
+                userSession.switchUserProfile(newUserId)
+
+            override suspend fun loginWithGoogle(
+                idToken: String?,
+                googleId: String,
+                email: String,
+                fullName: String,
+                avatarUrl: String?,
+                estimatedAge: Int?,
+                city: String?
+            ): Boolean = userSession.loginWithGoogle(
+                idToken = idToken,
+                googleId = googleId,
+                email = email,
+                fullName = fullName,
+                avatarUrl = avatarUrl,
+                estimatedAge = estimatedAge,
+                city = city
+            )
+
+            override suspend fun loginWithIdentifier(identifier: String): Boolean =
+                userSession.loginWithIdentifier(identifier)
+
+            override suspend fun createProfileAndStart(
+                fullName: String,
+                username: String?,
+                birthDate: String?,
+                birthYear: Int?,
+                estimatedAge: Int?,
+                gender: String,
+                city: String,
+                initialTastes: List<String>,
+                email: String?
+            ): String? = userSession.createProfileAndStart(
+                fullName = fullName,
+                username = username,
+                birthDate = birthDate,
+                birthYear = birthYear,
+                estimatedAge = estimatedAge,
+                gender = gender,
+                city = city,
+                initialTastes = initialTastes,
+                email = email
+            )
+        },
+        identity = identity
+    )
+
     val userProfile = identity.userProfile
 
     fun findUserByEmailOrId(email: String, googleId: String): String? =

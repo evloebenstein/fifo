@@ -17,25 +17,28 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Bienvenida con Google para un perfil ya existente (issue #14).
+ * Prueba de UNIDAD DE LA DECISIÓN pura de bienvenida con Google (issue #14).
  *
- * La decisión de bienvenida vive en [performWelcomeGoogleSignIn], la costura
- * mínima que usa `SessionStateHolder.completeWelcomeGoogleSignIn` y, desde ahí,
- * `MainScreen`. Esta prueba fija el criterio de aceptación en la frontera de
- * red —el punto observable—:
+ * Alcance exacto: ejercita SOLO [performWelcomeGoogleSignIn], la costura pura que
+ * decide el camino (verificado vs local) a partir de `idToken`. NO construye
+ * `SessionStateHolder` ni llama a `completeWelcomeGoogleSignIn`, y NO cubre el
+ * cableado de `MainScreen`. La delegación real del holder y la frontera de red de
+ * la bienvenida las fija `SessionStateHolderWelcomeTest`, que sí ejercita
+ * `completeWelcomeGoogleSignIn` sobre un doble observable de la sesión.
  *
- *  - con un `id_token` verificado (no nulo ni en blanco) la bienvenida autentica
- *    contra el backend: se envía `POST /auth/google` con ese `id_token`, y NO se
- *    hace un simple cambio de perfil local;
- *  - sin token verificado (AccountPicker del sistema / solo local) se conserva
- *    el cambio de perfil local y NO se afirma ninguna identidad ante
- *    `/auth/google` (cero peticiones).
+ * Lo que esta prueba garantiza, dado un `idToken`:
+ *  - no nulo ni en blanco => se elige el ramo `verifiedLogin` (aquí un sustituto
+ *    que llama a `FifoBackendClient.authenticateGoogleUser` sobre MockWebServer) y
+ *    NO el ramo `localSwitch`;
+ *  - nulo o en blanco => se elige `localSwitch` sobre `existingUserId` y NO
+ *    `verifiedLogin` (cero peticiones).
  *
- * El ramo verificado usa el cliente real [FifoBackendClient.authenticateGoogleUser]
- * —la misma llamada que hace `UserSession.loginWithGoogle`— apuntado a un
- * [MockWebServer], de modo que la prueba observa el `id_token` que viaja. Los
- * tokens e ids son ficticios de prueba, no secretos reales. No requiere
- * `google-services.json`.
+ * El sustituto `verifiedLogin` NO replica `UserSession.loginWithGoogle`: solo
+ * devuelve `authenticateGoogleUser(...) != null` y nunca cambia de perfil, mientras
+ * que el dueño real siempre cambia de perfil, devuelve `true` incluso si el backend
+ * responde nulo (fallback local) y `false` ante excepción. Por eso esta prueba es
+ * una prueba de la decisión, no de la bienvenida completa. Tokens e ids ficticios,
+ * sin secretos reales; no requiere `google-services.json`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class WelcomeGoogleSignInTest {
@@ -67,7 +70,8 @@ class WelcomeGoogleSignInTest {
         server.shutdown()
     }
 
-    // Costura de login verificado: la misma llamada de red que UserSession.loginWithGoogle.
+    // Sustituto del ramo verificado: llama a la misma red que UserSession.loginWithGoogle,
+    // pero NO replica su comportamiento completo (ver KDoc). Solo prueba la decisión.
     private val verifiedLogin: suspend (String, String, String, String, String?) -> Boolean =
         { idToken, _, _, fullName, avatarUrl ->
             FifoBackendClient.authenticateGoogleUser(
