@@ -9,8 +9,10 @@ import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.RelationalGraphModule
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
 import com.fifo.voicepipeline.data.session.ContinuousListeningState
+import com.fifo.voicepipeline.data.session.SessionPort
 import com.fifo.voicepipeline.data.session.UserSession
 import com.fifo.voicepipeline.telephony.CallStateCoordinator
+import com.fifo.voicepipeline.ui.components.GoogleUserData
 
 /**
  * Crea un *state holder* de pantalla a partir del [AppGraph] (ADR-0049).
@@ -25,13 +27,107 @@ fun <T> fifoStateHolder(create: (AppGraph) -> T): T =
     remember { create(AppGraph.requireInstance()) }
 
 /**
+ * Decisión de bienvenida con Google para un perfil ya existente (issue #14).
+ *
+ * Costura mínima y pura (sin Android) que decide el camino de autenticación:
+ * - con un [idToken] verificado (no nulo ni en blanco) autentica contra el
+ *   backend vía [verifiedLogin], que deriva la identidad remota del token; el
+ *   perfil local [existingUserId] NO se usa como identidad backend;
+ * - sin token verificado (AccountPicker del sistema / solo local) conserva el
+ *   cambio de perfil local [localSwitch] sobre [existingUserId] y no afirma
+ *   ninguna identidad fabricada ante `/auth/google`.
+ *
+ * No posee estado: recibe las operaciones del dueño de la sesión. La prueba
+ * `WelcomeGoogleSignInTest` ejercita esta decisión contra el cliente real de
+ * backend sobre MockWebServer.
+ */
+internal suspend fun performWelcomeGoogleSignIn(
+    idToken: String?,
+    googleId: String,
+    email: String,
+    fullName: String,
+    avatarUrl: String?,
+    existingUserId: String,
+    verifiedLogin: suspend (idToken: String, googleId: String, email: String, fullName: String, avatarUrl: String?) -> Boolean,
+    localSwitch: (String) -> Unit
+): Boolean =
+    if (!idToken.isNullOrBlank()) {
+        verifiedLogin(idToken, googleId, email, fullName, avatarUrl)
+    } else {
+        localSwitch(existingUserId)
+        true
+    }
+
+/**
  * Proyección de la sesión: perfil activo, login y cambio de perfil.
  * La usan la pantalla principal, el login y el diálogo de Google.
  */
-class SessionStateHolder(
-    private val session: UserSession,
+class SessionStateHolder internal constructor(
+    private val session: SessionPort,
     identity: UserIdentityModule
 ) {
+    /**
+     * Constructor de producción: adapta el dueño real [UserSession] al puerto
+     * estrecho [SessionPort]. Es un reenvío puro, sin lógica nueva; los call sites
+     * (`MainScreen`, `LoginScreen`, `GoogleSignInDialog`) siguen pasando
+     * `graph.session` sin cambios. La costura del puerto permite que una prueba
+     * JVM construya el holder con un doble observable de la sesión y ejercite la
+     * delegación real de `completeWelcomeGoogleSignIn`.
+     */
+    constructor(userSession: UserSession, identity: UserIdentityModule) : this(
+        session = object : SessionPort {
+            override fun findUserByEmailOrId(email: String, googleId: String): String? =
+                userSession.findUserByEmailOrId(email, googleId)
+
+            override fun switchUserProfile(newUserId: String) =
+                userSession.switchUserProfile(newUserId)
+
+            override suspend fun loginWithGoogle(
+                idToken: String?,
+                googleId: String,
+                email: String,
+                fullName: String,
+                avatarUrl: String?,
+                estimatedAge: Int?,
+                city: String?
+            ): Boolean = userSession.loginWithGoogle(
+                idToken = idToken,
+                googleId = googleId,
+                email = email,
+                fullName = fullName,
+                avatarUrl = avatarUrl,
+                estimatedAge = estimatedAge,
+                city = city
+            )
+
+            override suspend fun loginWithIdentifier(identifier: String): Boolean =
+                userSession.loginWithIdentifier(identifier)
+
+            override suspend fun createProfileAndStart(
+                fullName: String,
+                username: String?,
+                birthDate: String?,
+                birthYear: Int?,
+                estimatedAge: Int?,
+                gender: String,
+                city: String,
+                initialTastes: List<String>,
+                email: String?
+            ): String? = userSession.createProfileAndStart(
+                fullName = fullName,
+                username = username,
+                birthDate = birthDate,
+                birthYear = birthYear,
+                estimatedAge = estimatedAge,
+                gender = gender,
+                city = city,
+                initialTastes = initialTastes,
+                email = email
+            )
+        },
+        identity = identity
+    )
+
     val userProfile = identity.userProfile
 
     fun findUserByEmailOrId(email: String, googleId: String): String? =
@@ -59,6 +155,37 @@ class SessionStateHolder(
 
     suspend fun loginWithIdentifier(identifier: String): Boolean =
         session.loginWithIdentifier(identifier)
+
+    /**
+     * Bienvenida con Google cuando ya existe un perfil local ([existingUserId]).
+     *
+     * Delega la decisión verificada-o-local en [performWelcomeGoogleSignIn]:
+     * un `id_token` verificado establece sesión de backend con
+     * [UserSession.loginWithGoogle] (la identidad remota la deriva el backend,
+     * igual que `LoginScreen`); sin token, conserva el cambio de perfil local.
+     * El holder no posee estado: solo delega comandos al dueño de la sesión.
+     */
+    suspend fun completeWelcomeGoogleSignIn(
+        googleUser: GoogleUserData,
+        existingUserId: String
+    ): Boolean = performWelcomeGoogleSignIn(
+        idToken = googleUser.idToken,
+        googleId = googleUser.googleId,
+        email = googleUser.email,
+        fullName = googleUser.fullName,
+        avatarUrl = googleUser.photoUrl,
+        existingUserId = existingUserId,
+        verifiedLogin = { idToken, googleId, email, fullName, avatarUrl ->
+            loginWithGoogle(
+                idToken = idToken,
+                googleId = googleId,
+                email = email,
+                fullName = fullName,
+                avatarUrl = avatarUrl
+            )
+        },
+        localSwitch = { switchUserProfile(it) }
+    )
 
     suspend fun createProfileAndStart(
         fullName: String,
