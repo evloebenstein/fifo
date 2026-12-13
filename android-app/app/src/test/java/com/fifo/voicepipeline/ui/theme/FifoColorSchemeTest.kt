@@ -15,7 +15,9 @@ import org.junit.Test
  * Fija tres cosas:
  * 1. Los esquemas claro y oscuro definen TODOS los roles de ColorScheme
  *    (ninguno queda en Unspecified ni con el default morado de Material).
- * 2. Los roles de marca salen de la paleta real de FifoColors.
+ * 2. Los 36 roles de AMBOS esquemas están fijados al valor exacto de la
+ *    paleta real de FifoColors: borrar o cambiar cualquier mapeo de
+ *    Theme.kt pone la prueba en roja (los defaults de Material no bastan).
  * 3. El contraste WCAG 2.x de cada par texto/fondo es ≥4.5:1 en AMBOS
  *    esquemas (y ≥3:1 para outline, que es componente no-texto).
  *
@@ -86,21 +88,109 @@ class FifoColorSchemeTest {
     }
 
     @Test
-    fun brandRolesComeFromTheRealPalette() {
-        // Claro
-        assertEquals(FifoColors.BluePrimary, FifoLightColorScheme.primary)
-        assertEquals(FifoColors.HeroBlueCard, FifoLightColorScheme.primaryContainer)
-        assertEquals(FifoColors.LightBackground, FifoLightColorScheme.background)
-        assertEquals(FifoColors.LightSurface, FifoLightColorScheme.surface)
-        assertEquals(FifoColors.LightTextPrimary, FifoLightColorScheme.onSurface)
-        assertEquals(FifoColors.ErrorStrong, FifoLightColorScheme.error)
-        // Oscuro
-        assertEquals(FifoColors.DarkButtonPrimary, FifoDarkColorScheme.primary)
-        assertEquals(FifoColors.DarkButtonText, FifoDarkColorScheme.onPrimary)
-        assertEquals(FifoColors.DarkBackground, FifoDarkColorScheme.background)
-        assertEquals(FifoColors.DarkSurface, FifoDarkColorScheme.surface)
-        assertEquals(FifoColors.TextPrimary, FifoDarkColorScheme.onSurface)
-        assertEquals(FifoColors.ErrorSoft, FifoDarkColorScheme.error)
+    fun everyRoleIsPinnedToTheRealPalette() {
+        // Fija los 36 roles de AMBOS esquemas al valor exacto de la paleta.
+        // lightColorScheme()/darkColorScheme() rellenan defaults de Material:
+        // basta con != Unspecified para quedar verde aunque se borre un
+        // mapeo en Theme.kt. Esta tabla convierte cualquier borrado o cambio
+        // de mapeo en rojo (probado por mutación).
+        val lightExpected = mapOf(
+            "primary" to FifoColors.BluePrimary,
+            "onPrimary" to FifoColors.LightSurface,
+            "primaryContainer" to FifoColors.HeroBlueCard,
+            "onPrimaryContainer" to FifoColors.NavyPrimary,
+            "inversePrimary" to FifoColors.DarkButtonPrimary,
+            "secondary" to FifoColors.LightTextSecondary,
+            "onSecondary" to FifoColors.LightSurface,
+            "secondaryContainer" to FifoColors.BlueSoftPill,
+            "onSecondaryContainer" to FifoColors.BlueSoftText,
+            "tertiary" to FifoColors.SlateStrong,
+            "onTertiary" to FifoColors.LightSurface,
+            "tertiaryContainer" to FifoColors.LightCardBorder,
+            "onTertiaryContainer" to FifoColors.LightTextPrimary,
+            "background" to FifoColors.LightBackground,
+            "onBackground" to FifoColors.LightTextPrimary,
+            "surface" to FifoColors.LightSurface,
+            "onSurface" to FifoColors.LightTextPrimary,
+            "surfaceVariant" to FifoColors.LightCardBorder,
+            "onSurfaceVariant" to FifoColors.SlateStrong,
+            "surfaceTint" to FifoColors.BluePrimary,
+            "inverseSurface" to FifoColors.NavyPrimary,
+            "inverseOnSurface" to FifoColors.TextPrimary,
+            "error" to FifoColors.ErrorStrong,
+            "onError" to FifoColors.LightSurface,
+            "errorContainer" to FifoColors.ErrorContainerLight,
+            "onErrorContainer" to FifoColors.ErrorInk,
+            "outline" to FifoColors.LightTextSecondary,
+            "outlineVariant" to FifoColors.LightCardBorder,
+            "scrim" to Color.Black,
+            "surfaceBright" to FifoColors.LightSurface,
+            "surfaceDim" to FifoColors.SlateBorder,
+            "surfaceContainerLowest" to FifoColors.LightSurface,
+            "surfaceContainerLow" to FifoColors.LightBackground,
+            "surfaceContainer" to FifoColors.SlateSurface,
+            "surfaceContainerHigh" to FifoColors.LightCardBorder,
+            "surfaceContainerHighest" to FifoColors.SlateBorder,
+        )
+        val darkExpected = mapOf(
+            "primary" to FifoColors.DarkButtonPrimary,
+            "onPrimary" to FifoColors.DarkButtonText,
+            "primaryContainer" to FifoColors.BlueContainerDark,
+            "onPrimaryContainer" to FifoColors.DarkButtonPrimary,
+            "inversePrimary" to FifoColors.BluePrimary,
+            "secondary" to FifoColors.DarkBadgeText,
+            "onSecondary" to FifoColors.DarkButtonText,
+            "secondaryContainer" to FifoColors.DarkButtonSecondary,
+            "onSecondaryContainer" to FifoColors.SlateSoftDark,
+            "tertiary" to FifoColors.SlateSoftDark,
+            "onTertiary" to FifoColors.DarkButtonText,
+            "tertiaryContainer" to FifoColors.DarkInputBg,
+            "onTertiaryContainer" to FifoColors.TextPrimary,
+            "background" to FifoColors.DarkBackground,
+            "onBackground" to FifoColors.TextPrimary,
+            "surface" to FifoColors.DarkSurface,
+            "onSurface" to FifoColors.TextPrimary,
+            "surfaceVariant" to FifoColors.DarkInputBorder,
+            "onSurfaceVariant" to FifoColors.SlateSoftDark,
+            "surfaceTint" to FifoColors.DarkButtonPrimary,
+            "inverseSurface" to FifoColors.TextPrimary,
+            "inverseOnSurface" to FifoColors.LightTextPrimary,
+            "error" to FifoColors.ErrorSoft,
+            "onError" to FifoColors.ErrorDeep,
+            "errorContainer" to FifoColors.ErrorInk,
+            "onErrorContainer" to FifoColors.ErrorContainerLight,
+            "outline" to FifoColors.DarkBadgeText,
+            "outlineVariant" to FifoColors.DarkInputBorder,
+            "scrim" to Color.Black,
+            "surfaceBright" to FifoColors.DarkSurfaceBright,
+            "surfaceDim" to FifoColors.DarkBackground,
+            "surfaceContainerLowest" to FifoColors.DarkButtonText,
+            "surfaceContainerLow" to FifoColors.DarkInputBg,
+            "surfaceContainer" to FifoColors.DarkSurface,
+            "surfaceContainerHigh" to FifoColors.DarkBadgeBg,
+            "surfaceContainerHighest" to FifoColors.DarkInputBorder,
+        )
+        val cases = listOf(
+            Triple("light", FifoLightColorScheme, lightExpected),
+            Triple("dark", FifoDarkColorScheme, darkExpected),
+        )
+        for ((schemeName, scheme, expected) in cases) {
+            val actual = roles(scheme)
+            assertEquals("$schemeName: la enumeración debe tener 36 roles", 36, actual.size)
+            assertEquals("$schemeName: el mapa esperado debe cubrir 36 roles", 36, expected.size)
+            assertEquals(
+                "$schemeName: nombres de rol esperados ≠ reales (faltan o sobran)",
+                actual.map { it.first }.toSet(),
+                expected.keys,
+            )
+            for ((roleName, color) in actual) {
+                assertEquals(
+                    "$schemeName.$roleName no está fijado al valor exacto de la paleta",
+                    expected[roleName],
+                    color,
+                )
+            }
+        }
     }
 
     @Test
