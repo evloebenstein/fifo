@@ -35,7 +35,7 @@ internal class BackendHttp(
 ) {
 
     @Volatile
-    var baseUrl: String = "http://127.0.0.1:8090"
+    var baseUrl: String = BackendUrlPolicy.resolve(BuildConfig.BACKEND_URL)
 
     // El backend es un host fijo (loopback/LAN) y no debe redirigir: ante una
     // 3xx se falla cerrada en lugar de seguir a otro destino.

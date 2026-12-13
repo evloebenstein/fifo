@@ -1,6 +1,7 @@
 package com.fifo.voicepipeline.network
 
 import android.util.Log
+import com.fifo.voicepipeline.BuildConfig
 import com.fifo.voicepipeline.network.FifoBackendClient.SyncedUserBundle
 import com.fifo.voicepipeline.data.model.ConversationFragment
 import com.fifo.voicepipeline.data.model.DailyRoutine
@@ -22,12 +23,20 @@ import org.json.JSONObject
  * Salud del backend y descarga del bundle completo de un usuario.
  *
  * `checkHealth` conserva la conmutación USB (`127.0.0.1`) / emulador
- * (`10.0.2.2`) sobre la `baseUrl` compartida.
+ * (`10.0.2.2`) sobre la `baseUrl` compartida SOLO cuando no hay override
+ * (`BuildConfig.BACKEND_URL` vacío). Con override el host es fijo: se usa tal
+ * cual y no se conmuta (ver [BackendUrlPolicy]).
  */
 internal class BackendSyncAdapter(private val http: BackendHttp) {
 
     suspend fun checkHealth(): Boolean = withContext(Dispatchers.IO) {
         if (http.isHealthy(http.baseUrl)) return@withContext true
+
+        // Con override (túnel/VM/servidor) no hay conmutación USB/emulador.
+        if (!BackendUrlPolicy.autoFallbackEnabled(BuildConfig.BACKEND_URL)) {
+            Log.d(FIFO_BACKEND_TAG, "Backend no alcanzable en ${http.baseUrl}")
+            return@withContext false
+        }
 
         // Si falla con 127.0.0.1 (USB adb reverse), probar con 10.0.2.2 (emulador Android)
         if (http.baseUrl.contains("127.0.0.1")) {
