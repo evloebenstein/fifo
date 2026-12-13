@@ -196,6 +196,84 @@ def get_db_connection():
     )
 
 
+def _migrate_knowledge_nodes_unique(conn, cursor):
+    """Issue #20: enforce one knowledge node per (user_id, name).
+
+    Idempotent and data-safe:
+      * Skip entirely if the UNIQUE key already exists.
+      * Merge existing duplicates inside a transaction: repoint every
+        knowledge_node_mentions.node_id to the survivor (earliest created),
+        sum mention_count into the survivor, then delete the duplicates.
+        Pointers are repointed BEFORE deletion so no mention is orphaned, and
+        the transaction makes each merge atomic (a crash rolls back cleanly and
+        the next startup retries from a consistent state).
+      * Only after the merge commits, ADD the UNIQUE key, then drop the old
+        plain index. MySQL has no IF NOT EXISTS for indexes, so existence is
+        checked via information_schema.STATISTICS.
+    """
+    cursor.execute("""
+        SELECT COUNT(*) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'knowledge_nodes'
+          AND INDEX_NAME = 'uq_knodes_user_name'
+    """, (DB_NAME,))
+    if cursor.fetchone()[0] > 0:
+        return  # already unique; nothing to do
+
+    # Merge duplicates per (user_id, name) atomically BEFORE adding the key.
+    conn.start_transaction()
+    try:
+        cursor.execute("""
+            SELECT user_id, name FROM knowledge_nodes
+            GROUP BY user_id, name HAVING COUNT(*) > 1
+        """)
+        groups = cursor.fetchall()
+        for group in groups:
+            g_user, g_name = group[0], group[1]
+            cursor.execute("""
+                SELECT id, mention_count FROM knowledge_nodes
+                WHERE user_id = %s AND name = %s
+                ORDER BY created_at ASC, id ASC
+            """, (g_user, g_name))
+            rows = cursor.fetchall()
+            if len(rows) < 2:
+                continue
+            survivor_id = rows[0][0]
+            total_mentions = sum(int(r[1] or 0) for r in rows)
+            dup_ids = [r[0] for r in rows[1:]]
+            placeholders = ", ".join(["%s"] * len(dup_ids))
+            # Repoint mention pointers to the survivor BEFORE deleting dupes.
+            cursor.execute(
+                f"UPDATE knowledge_node_mentions SET node_id = %s WHERE node_id IN ({placeholders})",
+                [survivor_id] + dup_ids,
+            )
+            cursor.execute(
+                "UPDATE knowledge_nodes SET mention_count = %s WHERE id = %s",
+                (total_mentions, survivor_id),
+            )
+            cursor.execute(
+                f"DELETE FROM knowledge_nodes WHERE id IN ({placeholders})",
+                dup_ids,
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    # Merge committed: the UNIQUE key now applies cleanly.
+    cursor.execute(
+        "ALTER TABLE knowledge_nodes ADD UNIQUE KEY uq_knodes_user_name (user_id, name)"
+    )
+    # Drop the redundant plain index if present (the UNIQUE key covers it).
+    cursor.execute("""
+        SELECT COUNT(*) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'knowledge_nodes'
+          AND INDEX_NAME = 'idx_knodes_user_name'
+    """, (DB_NAME,))
+    if cursor.fetchone()[0] > 0:
+        cursor.execute("ALTER TABLE knowledge_nodes DROP INDEX idx_knodes_user_name")
+    print("[SchemaMigration] knowledge_nodes: duplicados fusionados y clave UNIQUE (user_id, name) aplicada.")
+
+
 def ensure_schema_migrations():
     """Garantiza de forma idempotente que las tablas y columnas necesarias existan."""
     try:
@@ -244,7 +322,7 @@ def ensure_schema_migrations():
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 INDEX idx_knodes_user_type (user_id, entity_type),
-                INDEX idx_knodes_user_name (user_id, name)
+                UNIQUE KEY uq_knodes_user_name (user_id, name)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
         """)
 
@@ -261,6 +339,13 @@ def ensure_schema_migrations():
                 INDEX idx_kmention_user (user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
         """)
+
+        # Issue #20: fusionar nodos de conocimiento duplicados y reforzar
+        # UNIQUE(user_id, name) para que el dedup y el ranking de recall funcionen.
+        try:
+            _migrate_knowledge_nodes_unique(conn, cursor)
+        except Exception as kn_err:
+            print(f"[SchemaMigration] Aviso al deduplicar knowledge_nodes: {kn_err}")
 
         # Migración: tabla de registro y catalogación de eventos de telefonía
         cursor.execute("""
@@ -344,6 +429,48 @@ def ensure_schema_migrations():
 @app.on_event("startup")
 def on_startup():
     ensure_schema_migrations()
+
+
+def upsert_knowledge_node(cursor, user_id: str, name: str, entity_type: str, metadata_json: str) -> str:
+    """Resolve-or-create a knowledge node keyed by (user_id, name) (issue #20).
+
+    Returns the canonical node id to use for knowledge_node_mentions pointers.
+    If a node already exists for (user_id, name) its mention_count is incremented
+    and its id REUSED (no duplicate row). Otherwise a fresh node is inserted.
+    The INSERT keeps ON DUPLICATE KEY UPDATE as a race guard against the
+    uq_knodes_user_name unique key; if a concurrent request won the insert, the
+    canonical id is re-resolved so mention pointers never reference a dead id.
+    """
+    clean_name = (name or "").strip()
+    cursor.execute(
+        "SELECT id FROM knowledge_nodes WHERE user_id = %s AND name = %s LIMIT 1",
+        (user_id, clean_name),
+    )
+    existing = cursor.fetchone()
+    if existing:
+        node_id = existing["id"] if isinstance(existing, dict) else existing[0]
+        cursor.execute(
+            "UPDATE knowledge_nodes SET mention_count = mention_count + 1 WHERE id = %s",
+            (node_id,),
+        )
+        return node_id
+
+    node_id = f"knode_{uuid.uuid4().hex[:8]}"
+    cursor.execute("""
+        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
+        VALUES (%s, %s, %s, %s, %s, 1)
+        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
+    """, (node_id, user_id, clean_name, entity_type, metadata_json))
+    if cursor.rowcount != 1:
+        # A concurrent insert hit the UNIQUE key first; reuse the surviving id.
+        cursor.execute(
+            "SELECT id FROM knowledge_nodes WHERE user_id = %s AND name = %s LIMIT 1",
+            (user_id, clean_name),
+        )
+        row = cursor.fetchone()
+        if row:
+            node_id = row["id"] if isinstance(row, dict) else row[0]
+    return node_id
 
 
 def call_ai_engine(prompt: str, system_prompt: str, user_groq_key: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2332,12 +2459,10 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
             for c_info in contacts_analyzed:
                 c_name = c_info.get("name", "").strip()
                 if c_name:
-                    knode_id = f"knode_{uuid.uuid4().hex[:8]}"
-                    cursor.execute("""
-                        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-                        VALUES (%s, %s, %s, 'person', %s, 1)
-                        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
-                    """, (knode_id, user_id, c_name, json.dumps({"role": c_info.get("role")}, ensure_ascii=False)))
+                    knode_id = upsert_knowledge_node(
+                        cursor, user_id, c_name, "person",
+                        json.dumps({"role": c_info.get("role")}, ensure_ascii=False),
+                    )
 
                     # Punteros a chunks donde se menciona a la persona
                     for idx, t in enumerate(req.turns):
@@ -2356,12 +2481,10 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
                     e_type = "place" if any(p in t_clean.lower() for p in ["restaurante", "local", "farmacia", "parque", "café", "mercado", "plaza"]) else (
                         "medical" if any(m in t_clean.lower() for m in ["doctor", "doctora", "receta", "pastilla", "presión", "salud", "remedio"]) else "concept"
                     )
-                    knode_id = f"knode_{uuid.uuid4().hex[:8]}"
-                    cursor.execute("""
-                        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-                        VALUES (%s, %s, %s, %s, %s, 1)
-                        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
-                    """, (knode_id, user_id, t_clean, e_type, json.dumps({"source": "conversation"}, ensure_ascii=False)))
+                    knode_id = upsert_knowledge_node(
+                        cursor, user_id, t_clean, e_type,
+                        json.dumps({"source": "conversation"}, ensure_ascii=False),
+                    )
 
                     for idx, t in enumerate(req.turns):
                         t_text = t.get("text", t.get("content", ""))
@@ -2615,7 +2738,7 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
 
         if conditions:
             cursor.execute(f"""
-                SELECT id, contact_name, relationship_role, phone_number, contextual_memory, closeness_level
+                SELECT id, contact_name, relationship_role, phone_number, contextual_memory, closeness_score
                 FROM user_contacts_relational
                 WHERE user_id = %s AND ({" OR ".join(conditions)})
                 LIMIT 1
@@ -2638,13 +2761,18 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
         knode = cursor.fetchone()
         if knode:
             meta = parse_json_col(knode.get("metadata_json"), {})
+            raw_closeness = meta.get("closeness_score", meta.get("closeness", 0.5))
+            try:
+                node_closeness = float(raw_closeness)
+            except (TypeError, ValueError):
+                node_closeness = 0.5
             matched_contact = {
                 "id": knode["id"],
                 "contact_name": knode["name"],
                 "relationship_role": meta.get("role", "Conocido"),
                 "phone_number": meta.get("phone", phone_number),
                 "contextual_memory": meta.get("notes", ""),
-                "closeness_level": meta.get("closeness", "medio")
+                "closeness_score": node_closeness
             }
 
     # 3. Buscar menciones recientes en charlas
@@ -2680,12 +2808,8 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
     final_notes = matched_contact.get("contextual_memory", "") if matched_contact else ""
 
     if not is_known and caller_name and caller_name.lower() not in ["desconocido", "privado", "spam", "llamada", "la llamada"]:
-        new_node_id = f"knode_{uuid.uuid4().hex[:12]}"
         meta_json = json.dumps({"phone": phone_number, "role": "Contacto catalogado", "cataloged_via": "telephony"})
-        cursor.execute("""
-            INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-            VALUES (%s, %s, %s, 'person', %s, 1)
-        """, (new_node_id, user_id, caller_name, meta_json))
+        new_node_id = upsert_knowledge_node(cursor, user_id, caller_name, "person", meta_json)
         final_role = "Contacto nuevo catalogado"
 
     recent_summary = " | ".join(recent_mentions) if recent_mentions else (final_notes or "Sin charlas previas registradas")
@@ -2772,7 +2896,7 @@ def get_navigation_contextual_intent(user_id: str, req: NavigationContextRequest
             contextual_notes.append(f"Nota médica previa: {m['title']} - {m['detail']}")
 
         cursor.execute("""
-            SELECT title, time_str, spoken_text FROM reminders
+            SELECT title, time_str, spoken_text FROM reminders_and_events
             WHERE user_id = %s AND category = 'medication' AND is_completed = 0
             LIMIT 2
         """, (user_id,))
@@ -2785,8 +2909,8 @@ def get_navigation_contextual_intent(user_id: str, req: NavigationContextRequest
     # 2. Caso Comida / Restaurante / Cafetería
     elif any(k in dest_lower for k in ["restaurante", "restaurant", "almuerzo", "café", "cafe", "pastas", "comida", "panaderia", "panadería"]):
         purpose_type = "food"
-        cursor.execute("SELECT taste_name, category FROM user_tastes WHERE user_id = %s LIMIT 4", (user_id,))
-        tastes = [f"{t['taste_name']} ({t['category']})" for t in cursor.fetchall()]
+        cursor.execute("SELECT name, category FROM tastes WHERE user_id = %s AND is_active = 1 LIMIT 4", (user_id,))
+        tastes = [f"{t['name']} ({t['category']})" for t in cursor.fetchall()]
         if tastes:
             contextual_notes.append(f"Gustos favoritos del usuario: {', '.join(tastes)}")
             recommendations.append(f"Basado en sus preferencias por {tastes[0]}, es una muy buena elección.")
