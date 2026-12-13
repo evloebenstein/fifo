@@ -19,6 +19,7 @@ import com.fifo.voicepipeline.network.BleConnectionState
 import com.fifo.voicepipeline.pipeline.MicSource
 import com.fifo.voicepipeline.pipeline.VoicePipelineManager
 import com.fifo.voicepipeline.ui.MainScreen
+import com.fifo.voicepipeline.ui.theme.FifoTheme
 
 import com.fifo.voicepipeline.service.FifoVoiceService
 
@@ -144,37 +145,41 @@ class MainActivity : ComponentActivity() {
                 pipeline.testConnection(keyToTest)
             }
 
-            MainScreen(
-                state = state,
-                micSource = micSource,
-                statusMessage = status,
-                transcription = transcription,
-                aiResponse = aiResponse,
-                rmsLevel = rmsLevel,
-                isBleConnected = isBleConnected,
-                isBleConnecting = isBleConnecting,
-                isAwake = isAwake,
-                isMicMuted = isMicMuted,
-                onToggleMicMute = { pipeline.toggleMicMute() },
-                onWakeUp = { pipeline.wakeUpManually() },
-                onSleep = { pipeline.goToSleep() },
-                currentGroqKey = currentGroqKey,
-                onSaveGroqKey = { newKey: String ->
-                    val trimmed = newKey.trim()
-                    prefs.edit().putString("groq_api_key", trimmed).apply()
-                    pipeline.setGroqApiKey(trimmed)
-                    currentGroqKey = trimmed
-                    Toast.makeText(this, "Cerebro Groq guardado y activado", Toast.LENGTH_SHORT).show()
-                },
-                onTestGroqKey = testConnectionFn,
-                onConnectBle = {
-                    checkAndRequestBlePermissions()
-                },
-                onTalkFromPhone = {
-                    talkFromPhone()
-                },
-                onClearConversation = { pipeline.clearConversation() }
-            )
+            // Tema Material 3 de Fifo (issue #18): única raíz de tema para
+            // todos los flujos, tabs y overlays que viven dentro de MainScreen.
+            FifoTheme {
+                MainScreen(
+                    state = state,
+                    micSource = micSource,
+                    statusMessage = status,
+                    transcription = transcription,
+                    aiResponse = aiResponse,
+                    rmsLevel = rmsLevel,
+                    isBleConnected = isBleConnected,
+                    isBleConnecting = isBleConnecting,
+                    isAwake = isAwake,
+                    isMicMuted = isMicMuted,
+                    onToggleMicMute = { pipeline.toggleMicMute() },
+                    onWakeUp = { pipeline.wakeUpManually() },
+                    onSleep = { pipeline.goToSleep() },
+                    currentGroqKey = currentGroqKey,
+                    onSaveGroqKey = { newKey: String ->
+                        val trimmed = newKey.trim()
+                        prefs.edit().putString("groq_api_key", trimmed).apply()
+                        pipeline.setGroqApiKey(trimmed)
+                        currentGroqKey = trimmed
+                        Toast.makeText(this, "Cerebro Groq guardado y activado", Toast.LENGTH_SHORT).show()
+                    },
+                    onTestGroqKey = testConnectionFn,
+                    onConnectBle = {
+                        checkAndRequestBlePermissions()
+                    },
+                    onTalkFromPhone = {
+                        talkFromPhone()
+                    },
+                    onClearConversation = { pipeline.clearConversation() }
+                )
+            }
         }
 
         // Solicitar permisos de Bluetooth y conectar al iniciar la app

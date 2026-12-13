@@ -1,17 +1,109 @@
-# 🎨 Theme & Design Tokens (`com.fifo.voicepipeline.ui.theme`)
+# Theme & Design Tokens (`com.fifo.voicepipeline.ui.theme`)
 
-Sistema de diseño y tokens de color adaptados para alta legibilidad y calidez afectuosa en adultos mayores.
+Sistema de diseño Material 3 de Fifo (issue #18, épica de rediseño UI).
+Pensado para **adultos mayores**: texto de cuerpo ≥18sp, objetivos táctiles
+≥48dp con separación ≥8dp, alto contraste (WCAG AA ≥4.5:1) y un solo acento
+de marca (azul) + neutros + semánticos. Modo OPERATE: patrones Material 3
+familiares, sin controles custom fuera de spec.
 
----
+## Archivos
 
-## 🗺️ Mapa de Archivos del Directorio
-
-| Archivo | Rol y Responsabilidad |
+| Archivo | Responsabilidad |
 | :--- | :--- |
-| [`Colors.kt`](Colors.kt) | **Paleta de Colores y Tokens**: Define colores cálidos no agresivos: Terracota suave (`FifoWarmOrange`), Verde salvia (`FifoMintGreen`), Azul sereno (`FifoSkyBlue`), fondos crema de alto contraste (`FifoBackgroundWarm`), y colores semánticos para estados del robot (verde para escuchando, ámbar para pensando, azul para hablando). |
+| `Colors.kt` | Paleta de marca `FifoColors` + tokens derivados del sistema de diseño (issue #18). Los tokens legacy siguen vigentes: las pantallas actuales los referencian. |
+| `Theme.kt` | `FifoTheme` (raíz de tema), `FifoLightColorScheme` / `FifoDarkColorScheme` (los 36 roles de `ColorScheme` mapeados desde `FifoColors`), semánticos de éxito (`FifoSemanticColors` vía `FifoTheme.semantic`). |
+| `Type.kt` | `FifoTypography`: escala completa display→label en `sp`, fuente del sistema (Roboto), cuerpo ≥18sp. |
+| `Shape.kt` | `FifoShapes` + `FifoRadii`: escalera única de radios 8/12/16/24/28dp. |
+| `Spacing.kt` | `FifoSpacing`: whitespace 4/8/16/24/32/48dp, `minTouchTarget` 48dp, `touchTargetGap` 8dp. |
 
----
+## Aplicación del tema
 
-## 🧭 Reglas de Programación en `ui/theme/`
-1. **Evitar Blanco Puro (#FFFFFF) sobre Negro Puro (#000000):** Se prefieren contrastes cálidos y amables para reducir la fatiga visual en usuarios de la tercera edad.
-2. **Consistencia:** Utilizar los nombres de tokens semánticos en lugar de valores hexadecimales hardcodeados en los componentes Compose.
+`MainActivity.setContent` envuelve `MainScreen` en `FifoTheme { … }` una sola
+vez. `FifoTheme` elige claro/oscuro con `isSystemInDarkTheme()` (sin color
+dinámico: la marca es estable) y publica `MaterialTheme.colorScheme`,
+`typography` y `shapes` para toda la app, incluidos overlays y diálogos.
+
+```kotlin
+// En cualquier composable bajo FifoTheme:
+Text("Hola", style = MaterialTheme.typography.bodyLarge)
+Surface(color = MaterialTheme.colorScheme.surface) { … }
+Button(onClick = …) { Text("Hablar con Fifo") } // labelLarge 18sp
+// Semántico de éxito con contraste AA según el tema:
+Icon(Icons.Default.Check, tint = FifoTheme.semantic.success)
+```
+
+Las pantallas existentes conservan sus colores hardcodeados hasta que los
+issues de rediseño las migren a estos tokens; eso es esperado, no un bug.
+
+## Mapeo de roles de color (paleta real → Material 3)
+
+| Rol | Claro | Oscuro |
+| :--- | :--- | :--- |
+| primary | `BluePrimary` #0369A1 (BlueAccentDark oscurecido a AA) | `DarkButtonPrimary` #C7E4F9 |
+| onPrimary | blanco | `DarkButtonText` #10172A |
+| primaryContainer | `HeroBlueCard` #DCEBFA | `BlueContainerDark` #0C4A6E |
+| onPrimaryContainer | `NavyPrimary` #141A2D | `DarkButtonPrimary` #C7E4F9 |
+| secondary | `LightTextSecondary` #64748B | `DarkBadgeText` #94A3B8 |
+| secondaryContainer | `BlueSoftPill` #E3F0FC | `DarkButtonSecondary` #1B233A |
+| onSecondaryContainer | `BlueSoftText` #1E40AF | `SlateSoftDark` #CBD5E1 |
+| tertiary (neutro, sin acento nuevo) | `SlateStrong` #475569 | `SlateSoftDark` #CBD5E1 |
+| background | `LightBackground` #F6F8FB | `DarkBackground` #141A2D |
+| surface | `LightSurface` #FFFFFF | `DarkSurface` #1E263D |
+| onSurface / onBackground | `LightTextPrimary` #151D30 | `TextPrimary` #F1F5F9 |
+| surfaceVariant | `LightCardBorder` #E8EEF5 | `DarkInputBorder` #2C3754 |
+| onSurfaceVariant | `SlateStrong` #475569 | `SlateSoftDark` #CBD5E1 |
+| error | `ErrorStrong` #B91C1C | `ErrorSoft` #F87171 |
+| errorContainer / onErrorContainer | #FEE2E2 / `ErrorInk` #7F1D1D | `ErrorInk` / #FEE2E2 |
+| outline | `LightTextSecondary` #64748B | `DarkBadgeText` #94A3B8 |
+| surfaceContainer (escalera tonal) | #FFFFFF → #F6F8FB → `SlateSurface` #F1F5F9 → #E8EEF5 → `SlateBorder` #E2E8F0 | #10172A → #1B2238 → #1E263D → #1F2942 → #2C3754 |
+
+Semánticos de estado del pipeline (`StatusIdle/Listening/Processing/
+Speaking/Error`) siguen en `FifoColors` para iconos/estados. Para **texto**
+de éxito usar `FifoTheme.semantic.success` (`SuccessStrong` #047857 en
+claro, `SuccessSoft` #34D399 en oscuro): el verde vivo #10B981 no alcanza
+4.5:1 como texto sobre blanco.
+
+## Escala tipográfica (`FifoTypography`, todo en `sp`)
+
+| Rol | Tamaño / interlineado | Uso |
+| :--- | :--- | :--- |
+| displayLarge / Medium / Small | 40/48 · 34/42 · 28/36 | momentos expresivos puntuales |
+| headlineLarge / Medium / Small | 28/36 · 24/32 · 22/30 (SemiBold) | encabezados de pantalla |
+| titleLarge / Medium / Small | 22/28 · 20/26 · 18/24 (Medium) | títulos de tarjeta/sección |
+| **bodyLarge / Medium / Small** | **22/30 · 20/28 · 18/26** | cuerpo de texto (mínimo 18sp) |
+| labelLarge / Medium / Small | 18/24 · 16/22 · 14/20 (Medium) | botones (18sp), chips, microcopy no esencial |
+
+Fuente del sistema (`FontFamily.Default`): sigue la escala de fuente de
+Android sin dependencias nuevas. `labelSmall` nunca se usa para instrucciones
+ni cuerpo de texto.
+
+## Reglas
+
+1. **Un solo acento:** el azul de marca; tertiary es neutro slate, no un
+   segundo color compitiendo. Verde/ámbar/rojo solo como semánticos de estado.
+2. **Contraste AA:** todo par texto/fondo del esquema cumple ≥4.5:1 en claro
+   y oscuro (onSurface/surface: 16.8:1 claro, 13.7:1 oscuro). Outline ≥3:1.
+3. **Planitud:** elevación tonal con roles `surfaceContainer*`, sin gradientes
+   decorativos, glass ni sombras duras; sin tarjetas anidadas.
+4. **Táctil:** objetivos ≥48dp (`FifoSpacing.minTouchTarget`) y huecos ≥8dp.
+5. **Nada de px fijos ni fuentes custom:** tamaños en `sp`, radios en la
+   escalera `FifoRadii`, espaciados en `FifoSpacing`.
+6. Los tokens legacy de `FifoColors` no se borran hasta que la migración de
+   pantallas llegue a cero referencias.
+
+## Pruebas de verdad (JVM, `app/src/test/…/ui/theme/`)
+
+- `FifoTypeScaleTest`: cuerpo ≥18sp, escalera estricta, todo en `sp` con
+  fuente del sistema, lineHeight ≥ fontSize, botones ≥18sp.
+- `FifoColorSchemeTest`: los 36 roles definidos en ambos esquemas, roles de
+  marca desde la paleta real, sin defaults de Material, y contraste WCAG
+  calculado con la fórmula de luminancia relativa (validada contra negro/
+  blanco = 21:1 y #767676 = 4.54:1) ≥4.5:1 en todos los pares texto/fondo.
+- `FifoShapeSpacingTest`: escaleras de radios/espaciado y mínimos táctiles.
+
+## Barras de sistema
+
+`res/values/themes.xml` usa el navy de marca #141A2D (antes un negro
+#0D0D0D fuera de paleta) para statusBar/navigationBar/windowBackground.
+Edge-to-edge con insets se aplicará en los issues de rediseño de pantallas
+(hoy welcome/login son oscuros y la app principal clara).
