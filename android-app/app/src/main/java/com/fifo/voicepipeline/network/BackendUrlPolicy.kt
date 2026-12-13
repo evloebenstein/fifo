@@ -16,7 +16,11 @@ package com.fifo.voicepipeline.network
  *    recortando espacios externos y slashes finales (para que `url(path)` no
  *    duplique un `/`). Un override con credenciales incrustadas (userinfo
  *    `@` en la autoridad, o cualquier `@` sin esquema reconocido) se considera
- *    inválido y cae al defecto (fail-safe).
+ *    inválido y cae al defecto (fail-safe). Un override que contenga cualquier
+ *    carácter de control crudo (C0/C1/DEL), espacio o formato invisible (Cf)
+ *    en cualquier posición también cae al defecto (fail closed, r5): una URL
+ *    legítima los llevaría percent-encoded, y su presencia cruda trunca la
+ *    ventana de autoridad y deja credenciales en el log.
  *  - [autoFallbackEnabled]: la conmutación USB/emulador (127.0.0.1 <->
  *    10.0.2.2) solo aplica cuando NO hay override efectivo. Con override el
  *    host es fijo y no se conmuta ni se reintenta otro destino.
@@ -25,7 +29,10 @@ package com.fifo.voicepipeline.network
  * (`res/xml/network_security_config.xml`) solo permite http en loopback/emulador
  * (127.0.0.1, 10.0.2.2, localhost); un override http remoto queda BLOQUEADO por
  * la plataforma, así que los túneles/VM/servidor deben usar https. La URL no
- * debe incrustar credenciales: userinfo se rechaza aquí y nunca se registra.
+ * debe incrustar credenciales: userinfo y los caracteres de control/espacio/
+ * formato crudos se rechazan aquí (fail closed). La política no valida el host:
+ * un override con un host inválido aún podría registrarse en el catch de
+ * `BackendHttp`, así que nunca incrustes credenciales en la URL configurada.
  */
 internal object BackendUrlPolicy {
 
@@ -37,12 +44,25 @@ internal object BackendUrlPolicy {
     fun autoFallbackEnabled(configured: String?): Boolean = sanitize(configured) == null
 
     /**
-     * Override efectivo, o null si no hay uno utilizable (vacío, solo slashes o
-     * con userinfo). Recorta espacios y slashes finales; rechaza credenciales.
+     * Override efectivo, o null si no hay uno utilizable (vacío, solo slashes,
+     * con userinfo o con caracteres de control/espacio/formato crudos). Recorta
+     * espacios y slashes finales; rechaza credenciales.
      */
     private fun sanitize(configured: String?): String? {
         val trimmed = configured?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
+        // Fail closed (r5) ante cualquier carácter de control (C0/C1/DEL),
+        // espacio o formato invisible (Cf) crudo en CUALQUIER posición: una URL
+        // legítima los llevaría percent-encoded. Cierra de raíz la truncación
+        // de la ventana de autoridad: si un carácter así se cuela entre ':' y
+        // los separadores (o dentro de la autoridad), OkHttp rechaza el host y
+        // `BackendHttp` registra la URL cruda con credenciales. Se evalúa antes
+        // de [hasUserinfo] y sin importar la posición, no solo un caso puntual.
+        if (trimmed.any {
+                it.isWhitespace() || Character.isISOControl(it) ||
+                    Character.getType(it) == Character.FORMAT.toInt()
+            }
+        ) return null
         if (hasUserinfo(trimmed)) return null
         return trimmed.trimEnd('/').ifEmpty { null }
     }

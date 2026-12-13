@@ -21,7 +21,11 @@ import org.junit.Test
  *    ruta no;
  *  - sin esquema reconocido (r4) no hay autoridad delimitable: cualquier `@`
  *    se rechaza (fail closed), aunque OkHttp no envíe el esquema, porque la
- *    URL cruda se registraría con credenciales.
+ *    URL cruda se registraría con credenciales;
+ *  - cualquier carácter de control crudo (C0/C1/DEL), espacio o formato
+ *    invisible (Cf) en cualquier posición (r5) se rechaza (fail closed): una
+ *    URL legítima los llevaría percent-encoded, y su presencia cruda trunca la
+ *    ventana de autoridad y deja credenciales en el log de `BackendHttp`.
  *
  * Los hosts de prueba son placeholders reservados (example.com, TEST-NET-1,
  * un túnel de ejemplo); no son destinos reales.
@@ -198,5 +202,103 @@ class BackendUrlPolicyTest {
         val withCreds = "//test-user:test-pass@backend.example.com"
         assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
         assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+    }
+
+    // ── Control/espacio crudo: fail closed en cualquier posición (issue #16 r5) ─
+
+    @Test
+    fun `raw space between scheme colon and separators is rejected and falls back to default`() {
+        // El espacio entre ':' y los separadores trunca la ventana de autoridad
+        // antes del '@': OkHttp rechaza el host y BackendHttp registra la URL
+        // cruda con credenciales. Credenciales ficticias, host reservado.
+        for (withCreds in listOf(
+            "https: //test-user:test-pass@backend.example.com",
+            "http: //test-user:test-pass@backend.example.com",
+            "https: /test-user:test-pass@backend.example.com",
+            "https:/ /test-user:test-pass@backend.example.com",
+            "https: //test-user@backend.example.com"
+        )) {
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+        }
+    }
+
+    @Test
+    fun `raw control char between scheme colon and separators is rejected and falls back to default`() {
+        // Tab, newline, CR, NUL, C0, DEL y C1 en la misma posición: todos
+        // truncaban la ventana y dejaban credenciales en el log (fail closed).
+        for (ch in listOf("\t", "\n", "\r", "\u0000", "\u0001", "\u0007", "\u001f", "\u007f", "\u0085", "\u009f")) {
+            val withCreds = "https:$ch//test-user:test-pass@backend.example.com"
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+            val single = "https:$ch/test-user:test-pass@backend.example.com"
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(single))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(single))
+        }
+    }
+
+    @Test
+    fun `nul inside scheme before colon is rejected and falls back to default`() {
+        // Forma NUL que el revisor de r4 señaló como no asserted: "https\u0000"
+        // no es un esquema RFC 3986, así que la regla r4 de cualquier '@' la
+        // cubre; se afirma aquí para fijar la conducta.
+        for (withCreds in listOf(
+            "https\u0000://test-user:test-pass@backend.example.com",
+            "http\u0000://test-user:test-pass@backend.example.com",
+            "https\u0000:/test-user:test-pass@backend.example.com"
+        )) {
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+        }
+    }
+
+    @Test
+    fun `invisible format char between scheme colon and separators is rejected and falls back to default`() {
+        // ZWSP, BOM y soft hyphen (Cf) son invisibles y nunca legítimos crudos:
+        // truncaban la ventana igual que un control (fail closed).
+        for (ch in listOf("\u200b", "\ufeff", "\u00ad", "\u200e", "\u2060")) {
+            val withCreds = "https:$ch//test-user:test-pass@backend.example.com"
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+        }
+    }
+
+    @Test
+    fun `raw control or space anywhere in an otherwise valid url is rejected`() {
+        // La guarda es independiente de la posición: un control/espacio crudo en
+        // la ruta, el puerto o el host también cae al defecto (una URL legítima
+        // los llevaría percent-encoded). Sin credenciales: prueba que la guarda
+        // no depende del '@' ni de la autoridad.
+        for (bad in listOf(
+            "https://backend.example.com/a\u0000b",
+            "https://backend.example.com/a b",
+            "https://backend.example.com/\u200b",
+            "https://backend.example.com:8443\u0000",
+            "https://backend.example.com/api\tv1",
+            "http://10.0.2.2:8090/\u0085"
+        )) {
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(bad))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(bad))
+        }
+    }
+
+    @Test
+    fun `legitimate configs without raw control or whitespace resolve unchanged`() {
+        // No-regresión: esquemas en mayúsculas, percent-encoded, loopback/
+        // emulador/localhost, puertos y rutas se honran tal cual (fallback off).
+        for (override in listOf(
+            "HTTPS://backend.example.com",
+            "https://backend.example.com/a%20b",
+            "https://backend.example.com/users/a@b",
+            "http://10.0.2.2:8090",
+            "http://localhost:8090",
+            "https://backend.example.com:8443/api/v1"
+        )) {
+            assertEquals(override, BackendUrlPolicy.resolve(override))
+            assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+        }
+        // El slash final se sigue recortando; los espacios externos también.
+        assertEquals("https://backend.example.com", BackendUrlPolicy.resolve("https://backend.example.com/"))
+        assertEquals("https://backend.example.com", BackendUrlPolicy.resolve("  https://backend.example.com\t"))
     }
 }
