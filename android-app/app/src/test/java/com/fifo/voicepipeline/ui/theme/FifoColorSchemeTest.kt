@@ -18,8 +18,11 @@ import org.junit.Test
  * 2. Los 36 roles de AMBOS esquemas están fijados al valor exacto de la
  *    paleta real de FifoColors: borrar o cambiar cualquier mapeo de
  *    Theme.kt pone la prueba en roja (los defaults de Material no bastan).
- * 3. El contraste WCAG 2.x de cada par texto/fondo es ≥4.5:1 en AMBOS
- *    esquemas (y ≥3:1 para outline, que es componente no-texto).
+ * 3. El contraste WCAG 2.x es ≥4.5:1 en AMBOS esquemas para cada par
+ *    on-role/container y para `onSurface`/`onSurfaceVariant` contra toda la
+ *    escalera de superficies (los pares de texto sobre tarjeta que usan las
+ *    pantallas), y ≥3:1 para outline (componente no-texto). No afirma AA para
+ *    acentos semánticos sobre toda la escalera tonal: ver README, regla 2.
  *
  * La fórmula de luminancia relativa se implementa aquí mismo y se valida
  * contra valores de referencia conocidos (negro/blanco = 21:1, gris AA
@@ -282,6 +285,46 @@ class FifoColorSchemeTest {
                     "$schemeName $pairName = ${"%.3f".format(ratio)} < 4.5:1 (WCAG AA)",
                     ratio >= 4.5,
                 )
+            }
+        }
+    }
+
+    @Test
+    fun onSurfaceAndVariantMeetAAAgainstEverySurfaceRoleInBothSchemes() {
+        // Los pares de texto sobre tarjeta que usan las pantallas: onSurface y
+        // onSurfaceVariant contra TODA la escalera tonal de superficies, en
+        // ambos esquemas. Calculado con la fórmula WCAG de arriba (no hardcoded).
+        // Los pares semánticos on-container (onSuccessContainer/successContainer
+        // y onErrorContainer/errorContainer) ya se fijan en ambos esquemas en
+        // semanticSuccessMeetsAAInBothThemes y everyTextRolePairMeetsAAInBothSchemes.
+        val schemes = listOf(
+            "light" to FifoLightColorScheme,
+            "dark" to FifoDarkColorScheme,
+        )
+        for ((schemeName, scheme) in schemes) {
+            val surfaces = listOf(
+                "surface" to scheme.surface,
+                "surfaceVariant" to scheme.surfaceVariant,
+                "surfaceBright" to scheme.surfaceBright,
+                "surfaceDim" to scheme.surfaceDim,
+                "surfaceContainerLowest" to scheme.surfaceContainerLowest,
+                "surfaceContainerLow" to scheme.surfaceContainerLow,
+                "surfaceContainer" to scheme.surfaceContainer,
+                "surfaceContainerHigh" to scheme.surfaceContainerHigh,
+                "surfaceContainerHighest" to scheme.surfaceContainerHighest,
+            )
+            val textRoles = listOf(
+                "onSurface" to scheme.onSurface,
+                "onSurfaceVariant" to scheme.onSurfaceVariant,
+            )
+            for ((textName, textColor) in textRoles) {
+                for ((surfaceName, surfaceColor) in surfaces) {
+                    val ratio = contrastRatio(textColor, surfaceColor)
+                    assertTrue(
+                        "$schemeName $textName/$surfaceName = ${"%.3f".format(ratio)} < 4.5:1 (WCAG AA)",
+                        ratio >= 4.5,
+                    )
+                }
             }
         }
     }

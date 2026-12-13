@@ -81,8 +81,27 @@ ni cuerpo de texto.
 
 1. **Un solo acento:** el azul de marca; tertiary es neutro slate, no un
    segundo color compitiendo. Verde/ámbar/rojo solo como semánticos de estado.
-2. **Contraste AA:** todo par texto/fondo del esquema cumple ≥4.5:1 en claro
-   y oscuro (onSurface/surface: 16.8:1 claro, 13.7:1 oscuro). Outline ≥3:1.
+2. **Contraste AA (garantía precisa, calculada y fijada por tests):** en claro
+   y oscuro, `FifoColorSchemeTest` verifica que:
+   - Cada rol `on*` contra su fondo/container emparejado cumple ≥4.5:1
+     (onPrimary/primary, onSurface/surface, onPrimaryContainer/primaryContainer,
+     onSecondaryContainer/secondaryContainer, onErrorContainer/errorContainer,
+     onSuccessContainer/successContainer, etc.).
+   - `onSurface` y `onSurfaceVariant` cumplen ≥4.5:1 contra TODA la escalera de
+     superficies —surface, surfaceVariant, surfaceBright, surfaceDim y
+     surfaceContainerLowest/Low/Container/High/Highest—: los pares de texto sobre
+     tarjeta que usan las pantallas. Mínimo real: onSurface 13.6:1 claro / 9.2:1
+     oscuro; onSurfaceVariant 6.1:1 claro / 6.8:1 oscuro.
+   - `outline` ≥3:1 (no-texto). `outlineVariant` es un borde decorativo de bajo
+     énfasis según Material: intencionadamente <3:1 (1.17:1 claro / 1.27:1
+     oscuro), exento de la barra de `outline`.
+   - Semánticos `success`/`error`: AA como TEXTO sobre surface/background y vía
+     `onSuccessContainer`/`onErrorContainer` sobre sus containers; para
+     iconos/no-texto ≥3:1. **No se garantiza** `success`/`error` como cuerpo de
+     texto sobre `surfaceDim`/`surfaceBright`/`surfaceContainerHighest` (p. ej.
+     error oscuro sobre surfaceBright = 3.66:1; success claro sobre surfaceDim =
+     4.45:1). Ahí usa `onSurface` o el par on-container dedicado; cada pantalla
+     revisa sus pares renderizados reales.
 3. **Planitud:** elevación tonal con roles `surfaceContainer*`, sin gradientes
    decorativos, glass ni sombras duras; sin tarjetas anidadas.
 4. **Táctil:** objetivos ≥48dp (`FifoSpacing.minTouchTarget`) y huecos ≥8dp.
@@ -98,7 +117,10 @@ ni cuerpo de texto.
 - `FifoColorSchemeTest`: los 36 roles definidos en ambos esquemas, roles de
   marca desde la paleta real, sin defaults de Material, y contraste WCAG
   calculado con la fórmula de luminancia relativa (validada contra negro/
-  blanco = 21:1 y #767676 = 4.54:1) ≥4.5:1 en todos los pares texto/fondo.
+  blanco = 21:1 y #767676 = 4.54:1): ≥4.5:1 en cada par on-role/container y de
+  `onSurface`/`onSurfaceVariant` contra toda la escalera de superficies, y
+  ≥3:1 para `outline`. No afirma AA para acentos semánticos sobre toda la
+  escalera tonal (ver regla 2).
 - `FifoShapeSpacingTest`: escaleras de radios/espaciado y mínimos táctiles.
 
 ## Barras de sistema
