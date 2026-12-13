@@ -10,10 +10,10 @@ package com.fifo.voicepipeline.network
  *  3. variable de entorno `BACKEND_URL`;
  *  4. vacío -> defecto localhost.
  *
- * Regla de forma canónica (r6). En lugar de escanear una ventana de autoridad
- * frágil (que cualquier carácter entre ':' y los separadores truncaba antes del
- * '@', dejando credenciales en el log), [resolve] exige una forma canónica y
- * falla cerrada ante cualquier desvío:
+ * Regla de forma canónica (r6, completada en r7). En lugar de escanear una ventana
+ * de autoridad frágil (que cualquier carácter entre ':' y los separadores truncaba
+ * antes del '@', dejando credenciales en el log), [resolve] exige una forma
+ * canónica y falla cerrada ante cualquier desvío:
  *  1. `trimmed = configured?.trim()`; null o vacío -> [DEFAULT_BASE_URL].
  *  2. (A) Cualquier espacio, control ISO (C0/C1/DEL) o formato invisible Unicode
  *     (Cf) crudo en CUALQUIER posición -> [DEFAULT_BASE_URL] (fail closed, r5).
@@ -25,9 +25,14 @@ package com.fifo.voicepipeline.network
  *     `https:[//`, `https:]//`, …), los esquemas no reconocidos (`my_scheme://`,
  *     `1http://`), la forma sin esquema (`//u:p@host`) y la basura de solo esquema
  *     (`https:`). Toda forma con credenciales que no sea canónica cae al defecto.
- *  4. (C) `authority` = el substring tras `://` hasta el primer '/', '\', '?' o
- *     '#'. Si contiene '@' (userinfo `user:pass@host`) -> [DEFAULT_BASE_URL]. Un
- *     '@' en la ruta, la query o el fragmento no es userinfo y no se rechaza.
+ *  4. (C) Tras `://` se salta cualquier corrida de '/' y '\' (OkHttp/WHATWG
+ *     equiparan '\' con '/' en los esquemas especiales y saltan esa corrida), y
+ *     `authority` = el substring siguiente hasta el primer '/', '\', '?' o '#'.
+ *     Si la autoridad está VACÍA (`https://`, `https://?…`, `https://#…`) o
+ *     contiene '@' (userinfo `user:pass@host`) -> [DEFAULT_BASE_URL]. Sin el salto
+ *     de corrida, `https:///u:p@host` calculaba una autoridad vacía y se honraba
+ *     verbatim mientras OkHttp sí parseaba las credenciales. Un '@' en la ruta,
+ *     la query o el fragmento no es userinfo y no se rechaza.
  *  5. En otro caso se devuelve `trimmed.trimEnd('/')` (normalización de slash
  *     final para que `url(path)` no duplique un `/`).
  *
@@ -41,9 +46,11 @@ package com.fifo.voicepipeline.network
  * (127.0.0.1, 10.0.2.2, localhost); un override http remoto queda BLOQUEADO por
  * la plataforma, así que los túneles/VM/servidor deben usar https. La política no
  * valida el host: un override canónico con un host inválido aún podría registrarse
- * en el catch de `BackendHttp`, pero NUNCA con credenciales, porque toda forma con
- * userinfo (canónica o no) cae al defecto (fail closed). Nunca incrustes
- * credenciales en la URL configurada.
+ * en el catch de `BackendHttp`, pero NUNCA con userinfo (credenciales en la
+ * autoridad), porque toda forma con '@' en la autoridad —canónica, tras una
+ * corrida de '/'/'\', o con autoridad vacía— cae al defecto (fail closed). Un '@'
+ * literal en la ruta, la query o el fragmento no es userinfo y se honra tal cual.
+ * Nunca incrustes credenciales en la URL configurada.
  */
 internal object BackendUrlPolicy {
 
@@ -62,9 +69,11 @@ internal object BackendUrlPolicy {
 
     /**
      * Override canónico efectivo, o null si no hay uno utilizable (vacío, solo
-     * slashes, con espacio/control/Cf crudo, sin prefijo canónico, o con userinfo
-     * '@' en la autoridad). Recorta espacios y slashes finales; rechaza
-     * credenciales. Controles A (guarda cruda), B (puerta canónica) y C (autoridad).
+     * slashes, con espacio/control/Cf crudo, sin prefijo canónico, con autoridad
+     * vacía tras `://` y su corrida de '/'/'\', o con userinfo '@' en la
+     * autoridad). Recorta espacios y slashes finales; rechaza credenciales.
+     * Controles A (guarda cruda), B (puerta canónica) y C (corrida de separadores
+     * + autoridad no vacía y sin '@').
      */
     private fun sanitize(configured: String?): String? {
         val trimmed = configured?.trim().orEmpty()
@@ -82,15 +91,21 @@ internal object BackendUrlPolicy {
         // entre ':' y los separadores, esquemas no reconocidos, forma sin esquema
         // y basura de solo esquema. Cierra de raíz toda la familia de fugas.
         val prefix = CANONICAL_PREFIX.find(trimmed) ?: return null
-        // (C) Autoridad = tras "://" hasta el primer '/', '\', '?' o '#'. Un '@'
-        // ahí es userinfo (credenciales) -> defecto. En la ruta/query/fragmento
-        // no es userinfo y se honra.
-        val authorityStart = prefix.value.length
+        // (C) Autoridad: tras "://" se salta la corrida de '/' y '\' (OkHttp y
+        // WHATWG los equiparan en esquemas especiales) y se toma el substring
+        // hasta el primer '/', '\', '?' o '#'. Autoridad vacía o con '@' (userinfo
+        // = credenciales) -> defecto. En la ruta/query/fragmento el '@' no es
+        // userinfo y se honra.
+        var authorityStart = prefix.value.length
+        while (authorityStart < trimmed.length &&
+            (trimmed[authorityStart] == '/' || trimmed[authorityStart] == '\\')
+        ) authorityStart++
         var end = authorityStart
         while (end < trimmed.length && trimmed[end] != '/' && trimmed[end] != '\\' &&
             trimmed[end] != '?' && trimmed[end] != '#'
         ) end++
-        if (trimmed.substring(authorityStart, end).contains('@')) return null
+        val authority = trimmed.substring(authorityStart, end)
+        if (authority.isEmpty() || authority.contains('@')) return null
         return trimmed.trimEnd('/')
     }
 }
