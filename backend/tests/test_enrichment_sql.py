@@ -18,6 +18,7 @@ mocked (no live MySQL, no network, no .env); all identity values are fictitious.
 assertions can inspect the exact statements a handler emits.
 """
 import json
+import logging
 import re
 from unittest import mock
 
@@ -156,7 +157,45 @@ def test_upsert_strips_name_before_lookup():
     cursor.rowcount = 1
     main.upsert_knowledge_node(cursor, "usr_1", "  Carmen  ", "person", "{}")
     sel = next(c for c in cursor.execute.call_args_list if "SELECT id FROM knowledge_nodes" in c.args[0])
-    assert sel.args[1] == ("usr_1", "Carmen")
+    assert sel.args[1] == ("usr_1", "Carmen", "person")
+
+
+def test_upsert_resolves_by_entity_type():
+    """Issue #20 hardening (finding 3): the resolve-or-create lookup must filter
+    by entity_type, so 'Carmen' the person and 'Carmen' the place are different
+    nodes. Reverting the key to (user_id, name) only goes red."""
+    cursor = mock.MagicMock()
+    cursor.fetchone.return_value = None
+    cursor.rowcount = 1
+    main.upsert_knowledge_node(cursor, "usr_1", "Carmen", "place", "{}")
+    sel = next(c for c in cursor.execute.call_args_list if "SELECT id FROM knowledge_nodes" in c.args[0])
+    assert "entity_type = %s" in sel.args[0]
+    assert sel.args[1] == ("usr_1", "Carmen", "place")
+
+
+def test_upsert_same_name_different_type_stays_distinct():
+    """Two upserts sharing a name but differing in entity_type must query
+    different keys -- the UNIQUE key must not collapse distinct entities."""
+    cursor = mock.MagicMock()
+    cursor.fetchone.return_value = None
+    cursor.rowcount = 1
+    main.upsert_knowledge_node(cursor, "usr_1", "Carmen", "person", "{}")
+    main.upsert_knowledge_node(cursor, "usr_1", "Carmen", "place", "{}")
+    keys = [c.args[1] for c in cursor.execute.call_args_list if "SELECT id FROM knowledge_nodes" in c.args[0]]
+    assert ("usr_1", "Carmen", "person") in keys
+    assert ("usr_1", "Carmen", "place") in keys
+
+
+def test_upsert_race_reresolve_filters_entity_type():
+    """The post-INSERT race re-resolve must also key on entity_type."""
+    cursor = mock.MagicMock()
+    cursor.fetchone.side_effect = [None, {"id": "knode_winner"}]
+    cursor.rowcount = 2
+    main.upsert_knowledge_node(cursor, "usr_1", "Carmen", "person", "{}")
+    selects = [c for c in cursor.execute.call_args_list if "SELECT id FROM knowledge_nodes" in c.args[0]]
+    assert len(selects) == 2
+    assert all("entity_type = %s" in c.args[0] for c in selects)
+    assert all(c.args[1] == ("usr_1", "Carmen", "person") for c in selects)
 
 
 # --------------------------------------------------------------------------- #
@@ -375,7 +414,7 @@ def test_fresh_install_create_table_has_unique_key(monkeypatch):
     main.ensure_schema_migrations()
 
     create = next(sql for sql in cursor.sqls() if "CREATE TABLE IF NOT EXISTS knowledge_nodes" in sql)
-    assert "UNIQUE KEY uq_knodes_user_name (user_id, name)" in create
+    assert "UNIQUE KEY uq_knodes_user_name (user_id, name, entity_type)" in create
     assert "INDEX idx_knodes_user_name" not in create
 
 
@@ -391,7 +430,7 @@ def test_migration_skips_when_unique_already_exists():
     main._migrate_knowledge_nodes_unique(conn, cursor)
 
     assert not cursor.find("ALTER TABLE knowledge_nodes")
-    assert not cursor.find("GROUP BY user_id, name")
+    assert not cursor.find("GROUP BY user_id, name, entity_type")
     conn.start_transaction.assert_not_called()
 
 
@@ -401,9 +440,11 @@ def test_migration_skips_when_unique_already_exists():
 def test_migration_merges_duplicates_then_adds_unique():
     cursor = RoutingCursor(routes=[
         ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),     # not unique yet
-        ("GROUP BY user_id, name HAVING COUNT(*) > 1", [("usr_1", "Carmen")]),
-        ("SELECT id, mention_count FROM knowledge_nodes", [
-            ("knode_old", 2), ("knode_dup1", 3), ("knode_dup2", 1),
+        ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", [("usr_1", "Carmen", "person")]),
+        ("SELECT id, mention_count, metadata_json FROM knowledge_nodes", [
+            ("knode_old", 2, json.dumps({"role": "Hija"})),
+            ("knode_dup1", 3, json.dumps({"phone": "+56911111111"})),
+            ("knode_dup2", 1, None),
         ]),
         ("INDEX_NAME = 'idx_knodes_user_name'", [(1,)]),     # plain index present -> drop
     ])
@@ -418,14 +459,24 @@ def test_migration_merges_duplicates_then_adds_unique():
     i_unique = next(i for i, s in enumerate(sqls) if "ADD UNIQUE KEY uq_knodes_user_name" in s)
     i_drop = next(i for i, s in enumerate(sqls) if "DROP INDEX idx_knodes_user_name" in s)
 
-    # Data-safe order: repoint pointers, sum counts, delete dupes, THEN add unique.
+    # Data-safe order: repoint pointers, sum counts + merge metadata, delete dupes, THEN add unique.
     assert i_repoint < i_sum < i_delete < i_unique < i_drop
 
     # Survivor = earliest created (knode_old); total = 2 + 3 + 1 = 6.
     repoint_params = cursor.executed[i_repoint][1]
     assert repoint_params == ["knode_old", "knode_dup1", "knode_dup2"]
-    assert cursor.executed[i_sum][1] == (6, "knode_old")
+    sum_params = cursor.executed[i_sum][1]
+    assert sum_params[0] == 6
+    assert sum_params[2] == "knode_old"
+    merged = json.loads(sum_params[1])
+    assert merged["role"] == "Hija" and merged["phone"] == "+56911111111"
     assert cursor.executed[i_delete][1] == ["knode_dup1", "knode_dup2"]
+
+    # Finding 3: the UNIQUE key and the per-group lookup both cover entity_type.
+    assert "(user_id, name, entity_type)" in sqls[i_unique]
+    group_sel = cursor.find("SELECT id, mention_count, metadata_json FROM knowledge_nodes")[0]
+    assert "entity_type = %s" in group_sel[0]
+    assert group_sel[1] == ("usr_1", "Carmen", "person")
 
     conn.start_transaction.assert_called_once()
     conn.commit.assert_called_once()
@@ -437,7 +488,7 @@ def test_migration_no_duplicates_still_adds_unique():
     added (and the redundant plain index dropped)."""
     cursor = RoutingCursor(routes=[
         ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
-        ("GROUP BY user_id, name HAVING COUNT(*) > 1", []),
+        ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", []),
         ("INDEX_NAME = 'idx_knodes_user_name'", [(1,)]),
     ])
     conn = _conn_with(cursor)
@@ -456,8 +507,8 @@ def test_migration_rolls_back_and_skips_unique_on_failure():
     cursor = RoutingCursor(
         routes=[
             ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
-            ("GROUP BY user_id, name HAVING COUNT(*) > 1", [("usr_1", "Carmen")]),
-            ("SELECT id, mention_count FROM knowledge_nodes", [("knode_old", 2), ("knode_dup1", 3)]),
+            ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", [("usr_1", "Carmen", "person")]),
+            ("SELECT id, mention_count, metadata_json FROM knowledge_nodes", [("knode_old", 2, "{}"), ("knode_dup1", 3, "{}")]),
         ],
         fail_on="DELETE FROM knowledge_nodes",
     )
@@ -475,7 +526,7 @@ def test_migration_leaves_plain_index_when_unique_added_but_no_plain():
     """If the plain index is already gone, only the UNIQUE add runs (no DROP)."""
     cursor = RoutingCursor(routes=[
         ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
-        ("GROUP BY user_id, name HAVING COUNT(*) > 1", []),
+        ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", []),
         ("INDEX_NAME = 'idx_knodes_user_name'", [(0,)]),
     ])
     conn = _conn_with(cursor)
@@ -484,3 +535,161 @@ def test_migration_leaves_plain_index_when_unique_added_but_no_plain():
 
     assert cursor.find("ADD UNIQUE KEY uq_knodes_user_name")
     assert not cursor.find("DROP INDEX idx_knodes_user_name")
+
+
+# --------------------------------------------------------------------------- #
+# Hardening finding 1: dedup must UNION dupe metadata_json into the survivor
+# --------------------------------------------------------------------------- #
+def test_migration_merges_dupe_metadata_into_survivor_before_delete():
+    """The dedup must merge EVERY duplicate's metadata_json into the survivor
+    BEFORE deleting it -- no enrichment field may be lost. Reverting to a
+    mention_count-only update (dropping metadata) goes red."""
+    survivor_meta = json.dumps({"role": "Hija", "notes": "Llama los domingos"})
+    dup1_meta = json.dumps({"phone": "+56911111111", "closeness_score": 0.8})
+    dup2_meta = json.dumps({"role": "Hija mayor", "extra": "vive cerca"})
+    cursor = RoutingCursor(routes=[
+        ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
+        ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", [("usr_1", "Carmen", "person")]),
+        ("SELECT id, mention_count, metadata_json FROM knowledge_nodes", [
+            ("knode_old", 2, survivor_meta), ("knode_dup1", 3, dup1_meta), ("knode_dup2", 1, dup2_meta),
+        ]),
+        ("INDEX_NAME = 'idx_knodes_user_name'", [(0,)]),
+    ])
+    conn = _conn_with(cursor)
+
+    main._migrate_knowledge_nodes_unique(conn, cursor)
+
+    meta_updates = cursor.find("UPDATE knowledge_nodes SET mention_count = %s, metadata_json = %s")
+    assert meta_updates, "survivor metadata_json must be written (merged), not discarded"
+    sqls = cursor.sqls()
+    i_meta = sqls.index(meta_updates[0][0])
+    i_delete = next(i for i, s in enumerate(sqls) if "DELETE FROM knowledge_nodes" in s)
+    assert i_meta < i_delete, "metadata must be merged BEFORE the dupes are deleted"
+
+    params = meta_updates[0][1]
+    assert params[0] == 6 and params[2] == "knode_old"
+    merged = json.loads(params[1])
+    # Union of every key across survivor + dupes is preserved.
+    for key in ("role", "notes", "phone", "closeness_score", "extra"):
+        assert key in merged, f"enrichment field {key!r} was dropped by the dedup"
+    assert merged["notes"] == "Llama los domingos"
+    assert merged["phone"] == "+56911111111"
+    assert merged["closeness_score"] == 0.8
+    assert merged["extra"] == "vive cerca"
+    # Survivor wins a conflicting scalar (deterministic).
+    assert merged["role"] == "Hija"
+
+
+def test_merge_metadata_json_unions_nested_and_lists():
+    """The merge helper is lossless: deep-merges dicts, unions lists, fills empty
+    base values, and keeps the survivor's value on a scalar conflict."""
+    base = json.dumps({"a": 1, "nested": {"x": 1}, "tags": ["t1"], "empty": ""})
+    extra = json.dumps({"b": 2, "nested": {"y": 2}, "tags": ["t2", "t1"], "empty": "filled", "a": 9})
+    merged = json.loads(main._merge_metadata_json(base, extra))
+    assert merged["a"] == 1                       # survivor wins scalar conflict
+    assert merged["b"] == 2                       # dupe-only field preserved
+    assert merged["nested"] == {"x": 1, "y": 2}   # deep union, no nested field lost
+    assert merged["tags"] == ["t1", "t2"]         # list union, dedup
+    assert merged["empty"] == "filled"            # empty base filled from dupe
+
+
+def test_merge_metadata_json_handles_null_and_invalid():
+    assert main._merge_metadata_json(None, None) is None
+    assert json.loads(main._merge_metadata_json(None, '{"k": 1}')) == {"k": 1}
+    assert json.loads(main._merge_metadata_json('{"k": 1}', None)) == {"k": 1}
+    # Invalid JSON on one side must not crash nor drop the other side's data.
+    assert json.loads(main._merge_metadata_json('not-json', '{"k": 2}')) == {"k": 2}
+
+
+# --------------------------------------------------------------------------- #
+# Hardening finding 2: a migration failure is LOUD + fatal/retried, never swallowed
+# --------------------------------------------------------------------------- #
+def _failing_merge_cursor():
+    return RoutingCursor(
+        routes=[
+            ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
+            ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", [("usr_1", "Carmen", "person")]),
+            ("SELECT id, mention_count, metadata_json FROM knowledge_nodes", [("knode_old", 2, "{}"), ("knode_dup1", 3, "{}")]),
+        ],
+        fail_on="DELETE FROM knowledge_nodes",
+    )
+
+
+def test_migration_failure_is_fatal_not_swallowed(monkeypatch, caplog):
+    """Through the startup path (ensure_schema_migrations), a dedup failure must
+    RAISE so the app never runs without the UNIQUE race guard, and must be logged
+    at ERROR. Reverting to a bare swallowed print goes red on both counts."""
+    cursor = RoutingCursor(
+        routes=[
+            ("COLUMN_NAME = 'linked_conversation_ids'", [(1,)]),
+            ("COLUMN_NAME = 'interest_tags'", [(1,)]),
+            ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
+            ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", [("usr_1", "Carmen", "person")]),
+            ("SELECT id, mention_count, metadata_json FROM knowledge_nodes", [("knode_old", 2, "{}"), ("knode_dup1", 3, "{}")]),
+            ("COLUMN_NAME = 'google_id'", [(1,)]),
+        ],
+        fail_on="DELETE FROM knowledge_nodes",
+    )
+    _install(monkeypatch, cursor)
+    monkeypatch.setattr(main.time, "sleep", lambda *_: None)
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(RuntimeError):
+            main.ensure_schema_migrations()
+
+    assert any(r.levelno == logging.ERROR for r in caplog.records), "failure must be logged at ERROR, not printed"
+
+
+def test_guard_raises_after_bounded_retries(monkeypatch, caplog):
+    """The guard retries a BOUNDED number of times, logging ERROR each attempt,
+    then raises (fatal) -- never an silent give-up nor an infinite loop."""
+    conn = _conn_with(_failing_merge_cursor())
+    monkeypatch.setattr(main, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(main.time, "sleep", lambda *_: None)
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(RuntimeError):
+            main._ensure_knowledge_nodes_unique_guard(max_attempts=3, retry_delay=0)
+
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 3  # one ERROR per bounded attempt
+
+
+def test_guard_retries_then_succeeds(monkeypatch, caplog):
+    """A transient failure is retried and then succeeds without raising; the
+    UNIQUE guard ends up applied and the failure was logged at ERROR."""
+    ok_cursor = RoutingCursor(routes=[
+        ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
+        ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", []),
+        ("INDEX_NAME = 'idx_knodes_user_name'", [(0,)]),
+    ])
+    conns = [_conn_with(_failing_merge_cursor()), _conn_with(ok_cursor)]
+    monkeypatch.setattr(main, "get_db_connection", lambda: conns.pop(0))
+    monkeypatch.setattr(main.time, "sleep", lambda *_: None)
+
+    with caplog.at_level(logging.ERROR):
+        main._ensure_knowledge_nodes_unique_guard(max_attempts=3, retry_delay=0)
+
+    assert ok_cursor.find("ADD UNIQUE KEY uq_knodes_user_name (user_id, name, entity_type)")
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
+    assert len(conns) == 0  # exactly two attempts: one fail, one success
+
+
+# --------------------------------------------------------------------------- #
+# Hardening finding 3: migration GROUP BY + UNIQUE key cover entity_type
+# --------------------------------------------------------------------------- #
+def test_migration_groups_and_keys_by_entity_type():
+    """Both the dedup GROUP BY and the ADD UNIQUE KEY must include entity_type so
+    distinct entities (person vs place with the same name) never collapse."""
+    cursor = RoutingCursor(routes=[
+        ("INDEX_NAME = 'uq_knodes_user_name'", [(0,)]),
+        ("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1", []),
+        ("INDEX_NAME = 'idx_knodes_user_name'", [(0,)]),
+    ])
+    conn = _conn_with(cursor)
+
+    main._migrate_knowledge_nodes_unique(conn, cursor)
+
+    assert cursor.find("GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1")
+    alter = cursor.find("ADD UNIQUE KEY uq_knodes_user_name")[0][0]
+    assert "(user_id, name, entity_type)" in alter
