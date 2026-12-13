@@ -12,9 +12,11 @@ import org.junit.Test
  *  - sin override (null, vacío o solo espacios) se conserva el localhost por
  *    defecto `http://127.0.0.1:8090` y la conmutación USB/emulador sigue activa;
  *  - con override se usa tal cual (esquema + host + puerto, https incluido),
- *    recortando solo espacios externos, y la conmutación automática se apaga;
+ *    recortando espacios externos y slashes finales, y la conmutación se apaga;
  *  - un override explícito, aunque coincida con el localhost por defecto,
- *    cuenta como override: no hay fallback.
+ *    cuenta como override: no hay fallback;
+ *  - un override con credenciales (userinfo `@` en la autoridad) se rechaza y
+ *    cae al defecto con fallback activo (fail-safe); un `@` en la ruta no.
  *
  * Los hosts de prueba son placeholders reservados (example.com, TEST-NET-1,
  * un túnel de ejemplo); no son destinos reales.
@@ -76,6 +78,56 @@ class BackendUrlPolicyTest {
     @Test
     fun `explicit localhost override still disables auto fallback`() {
         val override = "http://127.0.0.1:8090"
+        assertEquals(override, BackendUrlPolicy.resolve(override))
+        assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+    }
+
+    // ── Normalización de slash final (issue #16 r2) ───────────────────────────
+
+    @Test
+    fun `trailing slash on override is normalized so url path cannot double it`() {
+        val override = "https://backend.example.com/"
+        assertEquals("https://backend.example.com", BackendUrlPolicy.resolve(override))
+        assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+        // url(path) concatena baseUrl + path; sin slash final no se duplica.
+        assertEquals(
+            "https://backend.example.com/health",
+            BackendUrlPolicy.resolve(override) + "/health"
+        )
+    }
+
+    @Test
+    fun `multiple trailing slashes and surrounding whitespace are normalized`() {
+        assertEquals(
+            "http://192.0.2.10:8090",
+            BackendUrlPolicy.resolve("  http://192.0.2.10:8090///  ")
+        )
+        assertFalse(BackendUrlPolicy.autoFallbackEnabled("http://192.0.2.10:8090///"))
+    }
+
+    @Test
+    fun `slash-only override is treated as blank`() {
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve("///"))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled("///"))
+    }
+
+    // ── Userinfo: credenciales incrustadas se rechazan (fail-safe) ────────────
+
+    @Test
+    fun `userinfo credentials in authority are rejected and fall back to default`() {
+        // Credenciales ficticias de prueba, no secretos reales.
+        val withCreds = "https://test-user:test-pass@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+
+        val withCredsPort = "http://test-user:test-pass@192.0.2.10:8090/api"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCredsPort))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCredsPort))
+    }
+
+    @Test
+    fun `at sign in path or query is not userinfo and is honored`() {
+        val override = "https://backend.example.com/users/a@b"
         assertEquals(override, BackendUrlPolicy.resolve(override))
         assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
     }
