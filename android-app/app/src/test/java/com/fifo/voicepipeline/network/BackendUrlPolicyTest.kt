@@ -16,7 +16,9 @@ import org.junit.Test
  *  - un override explícito, aunque coincida con el localhost por defecto,
  *    cuenta como override: no hay fallback;
  *  - un override con credenciales (userinfo `@` en la autoridad) se rechaza y
- *    cae al defecto con fallback activo (fail-safe); un `@` en la ruta no.
+ *    cae al defecto con fallback activo (fail-safe), también con separadores
+ *    no canónicos (`https:/`, `https:/\`) que OkHttp sí parsea; un `@` en la
+ *    ruta no.
  *
  * Los hosts de prueba son placeholders reservados (example.com, TEST-NET-1,
  * un túnel de ejemplo); no son destinos reales.
@@ -130,5 +132,30 @@ class BackendUrlPolicyTest {
         val override = "https://backend.example.com/users/a@b"
         assertEquals(override, BackendUrlPolicy.resolve(override))
         assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+    }
+
+    // ── Userinfo tras separadores no canónicos (issue #16 r3) ─────────────────
+
+    @Test
+    fun `single slash userinfo with password is rejected and falls back to default`() {
+        // OkHttp acepta "https:/" como separador y parsea las credenciales.
+        val withCreds = "https:/test-user:test-pass@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+    }
+
+    @Test
+    fun `single slash backslash userinfo is rejected and falls back to default`() {
+        // OkHttp trata '\' como '/' en la autoridad: las credenciales cuentan.
+        val withCreds = "https:/\\test-user:test-pass@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+    }
+
+    @Test
+    fun `single slash userinfo without password is rejected and falls back to default`() {
+        val withCreds = "https:/test-user@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
     }
 }

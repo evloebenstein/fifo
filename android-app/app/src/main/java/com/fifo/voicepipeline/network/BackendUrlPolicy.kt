@@ -47,15 +47,38 @@ internal object BackendUrlPolicy {
     }
 
     /**
-     * True si la autoridad (entre `://` y el primer `/`) contiene `@`, es decir
-     * credenciales incrustadas (`user:pass@host`). Un `@` en la ruta o la query
-     * no es userinfo y no se rechaza.
+     * True si la autoridad contiene `@`, es decir credenciales incrustadas
+     * (`user:pass@host`). La autoridad empieza tras un `scheme:` opcional y
+     * cualquier corrida de `/` o `\` (OkHttp también acepta `https:/` y
+     * `https:/\` como separadores) y termina en el primer `/`, `\`, `?` o `#`.
+     * Un `@` en la ruta, la query o el fragmento no es userinfo y no se rechaza.
      */
     private fun hasUserinfo(url: String): Boolean {
-        val schemeSep = url.indexOf("://")
-        val authorityStart = if (schemeSep >= 0) schemeSep + 3 else 0
-        val pathStart = url.indexOf('/', authorityStart)
-        val authorityEnd = if (pathStart < 0) url.length else pathStart
-        return url.substring(authorityStart, authorityEnd).contains('@')
+        var start = 0
+        val schemeEnd = url.indexOf(':')
+        if (schemeEnd > 0 && isScheme(url, schemeEnd)) {
+            start = schemeEnd + 1
+            while (start < url.length && (url[start] == '/' || url[start] == '\\')) start++
+        }
+        var end = start
+        while (end < url.length && url[end] != '/' && url[end] != '\\' &&
+            url[end] != '?' && url[end] != '#'
+        ) end++
+        return url.substring(start, end).contains('@')
+    }
+
+    /**
+     * Esquema RFC 3986 (ASCII): letra inicial y luego letras, dígitos, `+`, `-`
+     * o `.`. Sin `@`: lo que se salta como esquema nunca oculta credenciales.
+     */
+    private fun isScheme(url: String, end: Int): Boolean {
+        if (url[0] !in 'a'..'z' && url[0] !in 'A'..'Z') return false
+        for (i in 1 until end) {
+            val c = url[i]
+            if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' &&
+                c != '+' && c != '-' && c != '.'
+            ) return false
+        }
+        return true
     }
 }
