@@ -110,6 +110,11 @@ fun CallBanner(
             }
 
             if (isRinging) {
+                Text(
+                    text = "Diga 'Fifo contesta' o 'Fifo cuelga'.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = onContainer,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(FifoSpacing.touchTargetGap),
@@ -131,7 +136,7 @@ fun CallBanner(
                     OutlinedButton(
                         onClick = onHangup,
                         shape = MaterialTheme.shapes.small,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
                         modifier = Modifier.weight(1f).height(FifoSpacing.minTouchTarget),
                     ) {
                         Icon(Icons.Default.CallEnd, contentDescription = null, modifier = Modifier.size(20.dp))

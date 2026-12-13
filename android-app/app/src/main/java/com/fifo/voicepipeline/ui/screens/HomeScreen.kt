@@ -91,8 +91,8 @@ internal fun homeGreeting(hourOfDay: Int): String = when (hourOfDay) {
  *   respiración como una fila opcional.
  * - **Recuerdos**: una sola entrada al diálogo de charlas y recuerdos (CRUD).
  *
- * Todo el color/tamaño/radio/espacio sale de los tokens del sistema de diseño
- * (Material 3 + [FifoSpacing] + [FifoTheme.semantic]); resuelve en claro y oscuro.
+ * Todo el color/tipografía/radio/espacio sale de los tokens del sistema de diseño
+ * (Material 3 + [FifoSpacing] + [FifoTheme.semantic]); resuelve en claro y oscuro. Los tamaños de componente (hero 56dp por PRODUCT, iconos 20/24dp, cara 72dp) son dp idiomáticos, no tokens.
  * El silencio del micrófono vive en la hoja de voz (accesible desde la acción
  * primaria), no aquí.
  */
@@ -184,7 +184,7 @@ fun HomeScreen(
                         Text(
                             text = "Pausar",
                             style = MaterialTheme.typography.labelLarge,
-                            color = FifoTheme.semantic.success,
+                            color = FifoTheme.semantic.onSuccessContainer,
                         )
                     }
                 }
