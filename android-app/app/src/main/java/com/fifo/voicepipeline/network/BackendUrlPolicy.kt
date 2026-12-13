@@ -10,101 +10,87 @@ package com.fifo.voicepipeline.network
  *  3. variable de entorno `BACKEND_URL`;
  *  4. vacío -> defecto localhost.
  *
- * Reglas:
- *  - [resolve]: sin override efectivo (null, vacío, solo espacios o solo
- *    slashes) conserva el localhost por defecto; con override lo devuelve
- *    recortando espacios externos y slashes finales (para que `url(path)` no
- *    duplique un `/`). Un override con credenciales incrustadas (userinfo
- *    `@` en la autoridad, o cualquier `@` sin esquema reconocido) se considera
- *    inválido y cae al defecto (fail-safe). Un override que contenga cualquier
- *    carácter de control crudo (C0/C1/DEL), espacio o formato invisible (Cf)
- *    en cualquier posición también cae al defecto (fail closed, r5): una URL
- *    legítima los llevaría percent-encoded, y su presencia cruda trunca la
- *    ventana de autoridad y deja credenciales en el log.
- *  - [autoFallbackEnabled]: la conmutación USB/emulador (127.0.0.1 <->
- *    10.0.2.2) solo aplica cuando NO hay override efectivo. Con override el
- *    host es fijo y no se conmuta ni se reintenta otro destino.
+ * Regla de forma canónica (r6). En lugar de escanear una ventana de autoridad
+ * frágil (que cualquier carácter entre ':' y los separadores truncaba antes del
+ * '@', dejando credenciales en el log), [resolve] exige una forma canónica y
+ * falla cerrada ante cualquier desvío:
+ *  1. `trimmed = configured?.trim()`; null o vacío -> [DEFAULT_BASE_URL].
+ *  2. (A) Cualquier espacio, control ISO (C0/C1/DEL) o formato invisible Unicode
+ *     (Cf) crudo en CUALQUIER posición -> [DEFAULT_BASE_URL] (fail closed, r5).
+ *     Una URL legítima los llevaría percent-encoded.
+ *  3. (B) Se exige el prefijo canónico `http://` o `https://` con el esquema sin
+ *     distinguir mayúsculas (`^https?://`). Si no coincide -> [DEFAULT_BASE_URL].
+ *     Esto rechaza de raíz los separadores no canónicos (`https:/`, `https:/\`),
+ *     cualquier carácter imprimible entre ':' y los separadores (`https:%//`,
+ *     `https:[//`, `https:]//`, …), los esquemas no reconocidos (`my_scheme://`,
+ *     `1http://`), la forma sin esquema (`//u:p@host`) y la basura de solo esquema
+ *     (`https:`). Toda forma con credenciales que no sea canónica cae al defecto.
+ *  4. (C) `authority` = el substring tras `://` hasta el primer '/', '\', '?' o
+ *     '#'. Si contiene '@' (userinfo `user:pass@host`) -> [DEFAULT_BASE_URL]. Un
+ *     '@' en la ruta, la query o el fragmento no es userinfo y no se rechaza.
+ *  5. En otro caso se devuelve `trimmed.trimEnd('/')` (normalización de slash
+ *     final para que `url(path)` no duplique un `/`).
  *
- * No valida ni reescribe el esquema. La política de cleartext de Android
+ * [autoFallbackEnabled]: la conmutación USB/emulador (127.0.0.1 <-> 10.0.2.2)
+ * solo aplica cuando NO hay override efectivo (null, vacío, solo espacios/slashes,
+ * o cualquier forma rechazada arriba). Con override canónico el host es fijo y no
+ * se conmuta ni se reintenta otro destino.
+ *
+ * No valida ni reescribe el host. La política de cleartext de Android
  * (`res/xml/network_security_config.xml`) solo permite http en loopback/emulador
  * (127.0.0.1, 10.0.2.2, localhost); un override http remoto queda BLOQUEADO por
- * la plataforma, así que los túneles/VM/servidor deben usar https. La URL no
- * debe incrustar credenciales: userinfo y los caracteres de control/espacio/
- * formato crudos se rechazan aquí (fail closed). La política no valida el host:
- * un override con un host inválido aún podría registrarse en el catch de
- * `BackendHttp`, así que nunca incrustes credenciales en la URL configurada.
+ * la plataforma, así que los túneles/VM/servidor deben usar https. La política no
+ * valida el host: un override canónico con un host inválido aún podría registrarse
+ * en el catch de `BackendHttp`, pero NUNCA con credenciales, porque toda forma con
+ * userinfo (canónica o no) cae al defecto (fail closed). Nunca incrustes
+ * credenciales en la URL configurada.
  */
 internal object BackendUrlPolicy {
 
     /** Valor por defecto histórico: backend local vía USB (adb reverse) o Docker. */
     const val DEFAULT_BASE_URL: String = "http://127.0.0.1:8090"
 
+    /**
+     * Prefijo canónico (B): solo `http://` o `https://`, esquema sin distinguir
+     * mayúsculas. Anclado al inicio; cualquier otra forma falla cerrada.
+     */
+    private val CANONICAL_PREFIX = Regex("^https?://", RegexOption.IGNORE_CASE)
+
     fun resolve(configured: String?): String = sanitize(configured) ?: DEFAULT_BASE_URL
 
     fun autoFallbackEnabled(configured: String?): Boolean = sanitize(configured) == null
 
     /**
-     * Override efectivo, o null si no hay uno utilizable (vacío, solo slashes,
-     * con userinfo o con caracteres de control/espacio/formato crudos). Recorta
-     * espacios y slashes finales; rechaza credenciales.
+     * Override canónico efectivo, o null si no hay uno utilizable (vacío, solo
+     * slashes, con espacio/control/Cf crudo, sin prefijo canónico, o con userinfo
+     * '@' en la autoridad). Recorta espacios y slashes finales; rechaza
+     * credenciales. Controles A (guarda cruda), B (puerta canónica) y C (autoridad).
      */
     private fun sanitize(configured: String?): String? {
         val trimmed = configured?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        // Fail closed (r5) ante cualquier carácter de control (C0/C1/DEL),
-        // espacio o formato invisible (Cf) crudo en CUALQUIER posición: una URL
-        // legítima los llevaría percent-encoded. Cierra de raíz la truncación
-        // de la ventana de autoridad: si un carácter así se cuela entre ':' y
-        // los separadores (o dentro de la autoridad), OkHttp rechaza el host y
-        // `BackendHttp` registra la URL cruda con credenciales. Se evalúa antes
-        // de [hasUserinfo] y sin importar la posición, no solo un caso puntual.
+        // (A) Fail closed ante cualquier espacio, control ISO (C0/C1/DEL) o
+        // formato invisible (Cf) crudo en CUALQUIER posición: una URL legítima
+        // los llevaría percent-encoded. Independiente de la posición y del '@'.
         if (trimmed.any {
                 it.isWhitespace() || Character.isISOControl(it) ||
                     Character.getType(it) == Character.FORMAT.toInt()
             }
         ) return null
-        if (hasUserinfo(trimmed)) return null
-        return trimmed.trimEnd('/').ifEmpty { null }
-    }
-
-    /**
-     * True si la URL puede incrustar credenciales (`user:pass@host`). Con un
-     * esquema reconocido, la autoridad empieza tras el `scheme:` y cualquier
-     * corrida de `/` o `\` (OkHttp también acepta `https:/` y `https:/\` como
-     * separadores) y termina en el primer `/`, `\`, `?` o `#`; un `@` en la
-     * ruta, la query o el fragmento no es userinfo y no se rechaza. Sin esquema
-     * reconocido no hay autoridad delimitable: fail closed ante cualquier `@`
-     * en la cadena, porque la URL cruda se registraría con credenciales aunque
-     * OkHttp no envíe ese esquema.
-     */
-    private fun hasUserinfo(url: String): Boolean {
-        var start = 0
-        val schemeEnd = url.indexOf(':')
-        if (schemeEnd > 0 && isScheme(url, schemeEnd)) {
-            start = schemeEnd + 1
-            while (start < url.length && (url[start] == '/' || url[start] == '\\')) start++
-        } else {
-            return url.contains('@')
-        }
-        var end = start
-        while (end < url.length && url[end] != '/' && url[end] != '\\' &&
-            url[end] != '?' && url[end] != '#'
+        // (B) Puerta canónica: exige "http://" o "https://" (esquema case-
+        // insensitive). Rechaza separadores no canónicos, cualquier imprimible
+        // entre ':' y los separadores, esquemas no reconocidos, forma sin esquema
+        // y basura de solo esquema. Cierra de raíz toda la familia de fugas.
+        val prefix = CANONICAL_PREFIX.find(trimmed) ?: return null
+        // (C) Autoridad = tras "://" hasta el primer '/', '\', '?' o '#'. Un '@'
+        // ahí es userinfo (credenciales) -> defecto. En la ruta/query/fragmento
+        // no es userinfo y se honra.
+        val authorityStart = prefix.value.length
+        var end = authorityStart
+        while (end < trimmed.length && trimmed[end] != '/' && trimmed[end] != '\\' &&
+            trimmed[end] != '?' && trimmed[end] != '#'
         ) end++
-        return url.substring(start, end).contains('@')
-    }
-
-    /**
-     * Esquema RFC 3986 (ASCII): letra inicial y luego letras, dígitos, `+`, `-`
-     * o `.`. Sin `@`: lo que se salta como esquema nunca oculta credenciales.
-     */
-    private fun isScheme(url: String, end: Int): Boolean {
-        if (url[0] !in 'a'..'z' && url[0] !in 'A'..'Z') return false
-        for (i in 1 until end) {
-            val c = url[i]
-            if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' &&
-                c != '+' && c != '-' && c != '.'
-            ) return false
-        }
-        return true
+        if (trimmed.substring(authorityStart, end).contains('@')) return null
+        return trimmed.trimEnd('/')
     }
 }

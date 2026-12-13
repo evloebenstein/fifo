@@ -6,29 +6,39 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Tabla de verdad de la URL del backend (issue #16).
+ * Tabla de verdad de la URL del backend (issue #16, r6: regla de forma canónica).
  *
- * Prueba la costura pura [BackendUrlPolicy] sin Android ni BuildConfig:
- *  - sin override (null, vacío o solo espacios) se conserva el localhost por
- *    defecto `http://127.0.0.1:8090` y la conmutación USB/emulador sigue activa;
- *  - con override se usa tal cual (esquema + host + puerto, https incluido),
- *    recortando espacios externos y slashes finales, y la conmutación se apaga;
- *  - un override explícito, aunque coincida con el localhost por defecto,
- *    cuenta como override: no hay fallback;
- *  - un override con credenciales (userinfo `@` en la autoridad) se rechaza y
- *    cae al defecto con fallback activo (fail-safe), también con separadores
- *    no canónicos (`https:/`, `https:/\`) que OkHttp sí parsea; un `@` en la
- *    ruta no;
- *  - sin esquema reconocido (r4) no hay autoridad delimitable: cualquier `@`
- *    se rechaza (fail closed), aunque OkHttp no envíe el esquema, porque la
- *    URL cruda se registraría con credenciales;
- *  - cualquier carácter de control crudo (C0/C1/DEL), espacio o formato
- *    invisible (Cf) en cualquier posición (r5) se rechaza (fail closed): una
- *    URL legítima los llevaría percent-encoded, y su presencia cruda trunca la
- *    ventana de autoridad y deja credenciales en el log de `BackendHttp`.
+ * Prueba la costura pura [BackendUrlPolicy] sin Android ni BuildConfig. La regla
+ * canónica cierra de raíz toda la familia de fugas de credenciales al log:
+ *  1. sin override efectivo (null, vacío, solo espacios o solo slashes) -> defecto
+ *     `http://127.0.0.1:8090` y conmutación USB/emulador activa;
+ *  2. (A) cualquier espacio, control ISO (C0/C1/DEL) o formato invisible (Cf)
+ *     crudo en CUALQUIER posición -> defecto (fail closed, r5);
+ *  3. (B) se exige el prefijo canónico `http://` o `https://` (esquema sin
+ *     distinguir mayúsculas, `^https?://`); cualquier otra forma -> defecto. Esto
+ *     rechaza los separadores no canónicos (`https:/`, `https:/\`), cualquier
+ *     carácter imprimible entre ':' y los separadores (`https:%//`, `https:[//`,
+ *     `https:]//`, …), los esquemas no reconocidos (`my_scheme://`, `1http://`),
+ *     la forma sin esquema (`//…`) y la basura de solo esquema (`https:`);
+ *  4. (C) la autoridad (tras `://` hasta el primer '/', '\', '?' o '#') no puede
+ *     llevar `@` (userinfo) -> defecto; un `@` en la ruta, la query o el
+ *     fragmento NO es userinfo y se honra;
+ *  5. en otro caso se devuelve el override recortando espacios externos y slashes
+ *     finales, y la conmutación se apaga.
  *
- * Los hosts de prueba son placeholders reservados (example.com, TEST-NET-1,
- * un túnel de ejemplo); no son destinos reales.
+ * Cada control (A, B, C) tiene al menos un test que se pone ROJO si se revierte
+ * ese control por separado:
+ *  - A: `raw control or space anywhere in an otherwise valid url is rejected`
+ *    (URL canónica válida, sin '@': solo la guarda A la atrapa);
+ *  - B: `printable char between scheme colon and separators …` y
+ *    `scheme-only garbage override …` (la ventana de autoridad de r5 los dejaba
+ *    pasar con credenciales; la puerta canónica los cierra);
+ *  - C: `userinfo credentials in canonical authority …` (prefijo canónico y sin
+ *    control: solo la comprobación de '@' en la autoridad los atrapa).
+ *
+ * Credenciales ficticias (test-user:test-pass) y hosts reservados
+ * (backend.example.com, TEST-NET-1 192.0.2.x, un túnel de ejemplo); no son
+ * destinos reales ni secretos.
  */
 class BackendUrlPolicyTest {
 
@@ -54,7 +64,13 @@ class BackendUrlPolicyTest {
         }
     }
 
-    // ── Con override: verbatim + fallback apagado ─────────────────────────────
+    @Test
+    fun `slash-only override is treated as blank`() {
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve("///"))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled("///"))
+    }
+
+    // ── Override legítimo: verbatim + fallback apagado (no-regresión) ──────────
 
     @Test
     fun `https tunnel override is honored verbatim and disables auto fallback`() {
@@ -91,6 +107,14 @@ class BackendUrlPolicyTest {
         assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
     }
 
+    @Test
+    fun `emulator and localhost overrides are honored verbatim`() {
+        for (override in listOf("http://10.0.2.2:8090", "http://localhost:8090")) {
+            assertEquals(override, BackendUrlPolicy.resolve(override))
+            assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+        }
+    }
+
     // ── Normalización de slash final (issue #16 r2) ───────────────────────────
 
     @Test
@@ -114,38 +138,43 @@ class BackendUrlPolicyTest {
         assertFalse(BackendUrlPolicy.autoFallbackEnabled("http://192.0.2.10:8090///"))
     }
 
-    @Test
-    fun `slash-only override is treated as blank`() {
-        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve("///"))
-        assertTrue(BackendUrlPolicy.autoFallbackEnabled("///"))
-    }
-
-    // ── Userinfo: credenciales incrustadas se rechazan (fail-safe) ────────────
+    // ── Control C: '@' en la autoridad canónica = userinfo -> defecto ──────────
 
     @Test
-    fun `userinfo credentials in authority are rejected and fall back to default`() {
-        // Credenciales ficticias de prueba, no secretos reales.
-        val withCreds = "https://test-user:test-pass@backend.example.com"
-        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
-        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
-
-        val withCredsPort = "http://test-user:test-pass@192.0.2.10:8090/api"
-        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCredsPort))
-        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCredsPort))
+    fun `userinfo credentials in canonical authority are rejected and fall back to default`() {
+        // Credenciales ficticias de prueba, no secretos reales. Prefijo canónico
+        // y sin control: solo la comprobación de '@' en la autoridad (C) atrapa.
+        for (withCreds in listOf(
+            "https://test-user:test-pass@backend.example.com",
+            "https://test-user@backend.example.com",
+            "http://test-user:test-pass@192.0.2.10:8090/api"
+        )) {
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+        }
     }
 
     @Test
-    fun `at sign in path or query is not userinfo and is honored`() {
-        val override = "https://backend.example.com/users/a@b"
-        assertEquals(override, BackendUrlPolicy.resolve(override))
-        assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+    fun `at sign in path query or fragment is not userinfo and is honored`() {
+        // El '@' tras el primer '/', '?' o '#' no está en la autoridad: se honra
+        // tal cual (solo se recorta el slash final). No-regresión.
+        for (override in listOf(
+            "https://backend.example.com/p@th",
+            "https://backend.example.com/?x=@y",
+            "https://backend.example.com/#@z",
+            "https://backend.example.com/users/a@b"
+        )) {
+            assertEquals(override, BackendUrlPolicy.resolve(override))
+            assertFalse(BackendUrlPolicy.autoFallbackEnabled(override))
+        }
     }
 
-    // ── Userinfo tras separadores no canónicos (issue #16 r3) ─────────────────
+    // ── Control B: puerta de prefijo canónico ^https?:// ──────────────────────
 
     @Test
     fun `single slash userinfo with password is rejected and falls back to default`() {
-        // OkHttp acepta "https:/" como separador y parsea las credenciales.
+        // OkHttp acepta "https:/" como separador y parsea las credenciales, pero
+        // no es el prefijo canónico "https://": la puerta B lo cierra.
         val withCreds = "https:/test-user:test-pass@backend.example.com"
         assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
         assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
@@ -166,8 +195,6 @@ class BackendUrlPolicyTest {
         assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
     }
 
-    // ── Sin esquema reconocido: fail closed ante cualquier '@' (issue #16 r4) ─
-
     @Test
     fun `userinfo behind unrecognized scheme is rejected and falls back to default`() {
         // OkHttp no envía estos esquemas, pero la URL cruda llegaría al log con
@@ -183,7 +210,7 @@ class BackendUrlPolicyTest {
 
     @Test
     fun `userinfo behind backslash-mangled scheme is rejected and falls back to default`() {
-        // "https\" no es un esquema RFC 3986: el ':' posterior no delimita autoridad.
+        // "https\" no es el prefijo canónico: la puerta B lo cierra.
         val withCreds = "https\\test-user:test-pass@backend.example.com"
         assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
         assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
@@ -198,13 +225,46 @@ class BackendUrlPolicyTest {
 
     @Test
     fun `schemeless double-slash userinfo is rejected and falls back to default`() {
-        // Caso preexistente: sin esquema, "//" no puede ocultar credenciales.
+        // Sin esquema canónico no hay autoridad: la puerta B lo cierra.
         val withCreds = "//test-user:test-pass@backend.example.com"
         assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
         assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
     }
 
-    // ── Control/espacio crudo: fail closed en cualquier posición (issue #16 r5) ─
+    @Test
+    fun `printable char between scheme colon and separators is rejected and falls back to default`() {
+        // Clase imprimible de r5 (%, [, ] y otros): un carácter imprimible entre
+        // ':' y los separadores truncaba la ventana de autoridad de r5 antes del
+        // '@', así que OkHttp rechazaba el host (WIRE=0) pero BackendHttp registraba
+        // la URL cruda con credenciales (LOG>0). La puerta canónica B exige "://"
+        // inmediatamente tras el esquema, así que TODOS estos caracteres fallan
+        // cerrados. Credenciales ficticias, host reservado.
+        val printables = listOf(
+            "%", "[", "]", "!", "$", "&", "'", "(", ")", "*", "+", ",", ";",
+            "=", "~", "<", ">", "\"", "{", "}", "|", "^", "`", ":", ".", "-",
+            "_", "?", "#"
+        )
+        for (c in printables) {
+            val double = "https:$c//test-user:test-pass@backend.example.com"
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(double))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(double))
+            val single = "https:$c/test-user:test-pass@backend.example.com"
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(single))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(single))
+        }
+    }
+
+    @Test
+    fun `scheme-only garbage override is rejected and falls back to default`() {
+        // Basura de solo esquema (sin "://"): no es prefijo canónico -> defecto.
+        // r5 la devolvía recortada ("https:"), no como defecto.
+        for (garbage in listOf("https:", "http:", "https:/", "http:/")) {
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(garbage))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(garbage))
+        }
+    }
+
+    // ── Control A: espacio/control/Cf crudo en cualquier posición (r5) ─────────
 
     @Test
     fun `raw space between scheme colon and separators is rejected and falls back to default`() {
@@ -240,8 +300,7 @@ class BackendUrlPolicyTest {
     @Test
     fun `nul inside scheme before colon is rejected and falls back to default`() {
         // Forma NUL que el revisor de r4 señaló como no asserted: "https\u0000"
-        // no es un esquema RFC 3986, así que la regla r4 de cualquier '@' la
-        // cubre; se afirma aquí para fijar la conducta.
+        // no es un esquema canónico; la guarda A (control crudo) la cierra.
         for (withCreds in listOf(
             "https\u0000://test-user:test-pass@backend.example.com",
             "http\u0000://test-user:test-pass@backend.example.com",
@@ -265,10 +324,11 @@ class BackendUrlPolicyTest {
 
     @Test
     fun `raw control or space anywhere in an otherwise valid url is rejected`() {
-        // La guarda es independiente de la posición: un control/espacio crudo en
-        // la ruta, el puerto o el host también cae al defecto (una URL legítima
-        // los llevaría percent-encoded). Sin credenciales: prueba que la guarda
-        // no depende del '@' ni de la autoridad.
+        // MORDIDA DEL CONTROL A: URL canónica válida y sin '@' en la autoridad.
+        // Ni la puerta B ni la comprobación C la atrapan: solo la guarda de
+        // espacio/control/Cf crudo (A) la rechaza. Una URL legítima los llevaría
+        // percent-encoded. Sin credenciales: prueba que la guarda no depende del
+        // '@' ni de la autoridad ni de la posición.
         for (bad in listOf(
             "https://backend.example.com/a\u0000b",
             "https://backend.example.com/a b",
