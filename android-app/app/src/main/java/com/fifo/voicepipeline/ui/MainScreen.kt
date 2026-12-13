@@ -186,8 +186,6 @@ fun MainScreen(
                                         isVoiceSheetOpen = true
                                     },
                                     onOpenBreathingExercise = { isBreathingOpen = true },
-                                    isMicMuted = isMicMuted,
-                                    onToggleMicMute = onToggleMicMute,
                                     isBleConnected = isBleConnected,
                                     onConnectBle = {
                                         initialPhoneMicMode = false
