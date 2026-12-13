@@ -2,8 +2,10 @@ package com.fifo.voicepipeline.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.fifo.voicepipeline.BuildConfig
 import com.fifo.voicepipeline.data.local.FifoDatabaseHelper
 import com.fifo.voicepipeline.data.model.*
+import com.fifo.voicepipeline.network.BackendUrlPolicy
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -18,14 +20,16 @@ import java.util.concurrent.TimeUnit
  * Cliente de red HTTP para sincronización entre la app Android y la base de datos MySQL (vía API Docker).
  *
  * Características:
- * - Diseñado para conectar con el backend en http://10.0.2.2:8090 (emulador) o IP local.
+ * - LATENTE: sin call sites en la app (el camino vivo es FifoBackendClient).
+ *   `baseUrl` usa la misma fuente única BackendUrlPolicy (issue #16): defecto
+ *   localhost (127.0.0.1) o el override configurado; ya no hay un segundo host
+ *   hardcodeado.
  * - Timeouts ultra-cortos (3s): si el backend Docker no está activo, la app sigue funcionando 100% en SQLite local.
  * - Sincronización bidireccional segura en segundo plano.
  */
 object FifoApiClient {
 
     private const val TAG = "FifoApiClient"
-    private const val DEFAULT_BASE_URL = "http://10.0.2.2:8090"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val gson = Gson()
 
@@ -35,7 +39,7 @@ object FifoApiClient {
         .writeTimeout(5, TimeUnit.SECONDS)
         .build()
 
-    var baseUrl: String = DEFAULT_BASE_URL
+    var baseUrl: String = BackendUrlPolicy.resolve(BuildConfig.BACKEND_URL)
 
     /**
      * Verifica si el backend Docker de Fifo está accesible.

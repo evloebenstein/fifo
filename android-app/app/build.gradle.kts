@@ -65,6 +65,15 @@ val fifoDeviceToken: String = localProps.getProperty("FIFO_DEVICE_TOKEN")
     ?: (project.findProperty("FIFO_DEVICE_TOKEN") as? String)
     ?: System.getenv("FIFO_DEVICE_TOKEN") ?: ""
 
+// URL del backend propio para hosts remotos/túnel (issue #16). Vacío = defecto
+// localhost con conmutación USB/emulador; con valor se usa tal cual (https
+// incluido) y no hay fallback. No debe incrustar credenciales.
+// Precedencia: local.properties > -PbackendUrl (alias -PBACKEND_URL) > env > "".
+val backendUrl: String = localProps.getProperty("BACKEND_URL")
+    ?: (project.findProperty("backendUrl") as? String)
+    ?: (project.findProperty("BACKEND_URL") as? String)
+    ?: System.getenv("BACKEND_URL") ?: ""
+
 android {
     namespace = "com.fifo.voicepipeline"
     compileSdk = 34
@@ -80,6 +89,7 @@ android {
         buildConfigField("String", "GROQ_API_KEY", "\"$groqKey\"")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", quotedForBuildConfig(googleWebClientId))
         buildConfigField("String", "FIFO_DEVICE_TOKEN", quotedForBuildConfig(fifoDeviceToken))
+        buildConfigField("String", "BACKEND_URL", quotedForBuildConfig(backendUrl))
         // Flag de una release: apagado en debug, encendido en release (ver buildTypes).
         buildConfigField("boolean", "VOICE_SESSION_ENABLED", "false")
     }

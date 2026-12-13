@@ -28,14 +28,17 @@ internal const val DEVICE_TOKEN_HEADER = "X-Fifo-Device-Token"
  *
  * El token de dispositivo se inyecta por constructor (por defecto desde
  * `BuildConfig`) para poder probar la cabecera sin estado global. Nunca se
- * registra su valor.
+ * registra su valor. [healthProbeSink] (opcional, solo pruebas) recibe cada URL
+ * que `isHealthy` intenta, para verificar que con override no se sondea ningún
+ * host alternativo; en producción es null y no añade estado ni overhead.
  */
 internal class BackendHttp(
-    private val deviceToken: String = BuildConfig.FIFO_DEVICE_TOKEN
+    private val deviceToken: String = BuildConfig.FIFO_DEVICE_TOKEN,
+    private val healthProbeSink: ((String) -> Unit)? = null
 ) {
 
     @Volatile
-    var baseUrl: String = "http://127.0.0.1:8090"
+    var baseUrl: String = BackendUrlPolicy.resolve(BuildConfig.BACKEND_URL)
 
     // El backend es un host fijo (loopback/LAN) y no debe redirigir: ante una
     // 3xx se falla cerrada en lugar de seguir a otro destino.
@@ -77,6 +80,7 @@ internal class BackendHttp(
     fun jsonBody(payload: JSONArray) = payload.toString().toRequestBody(jsonMediaType)
 
     fun isHealthy(targetUrl: String): Boolean {
+        healthProbeSink?.invoke(targetUrl)
         return try {
             val req = Request.Builder().url("$targetUrl/health").get().build()
             client.newCall(req).execute().use { resp -> resp.isSuccessful }

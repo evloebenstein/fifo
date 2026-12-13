@@ -22,4 +22,12 @@ GOOGLE_WEB_CLIENT_ID=
 # valor real. Vacío en CI: no se envía la cabecera.
 FIFO_DEVICE_TOKEN=
 
+# URL del backend propio para hosts remotos/túnel/VM (issue #16). Vacío = defecto
+# localhost (http://127.0.0.1:8090) con conmutación USB/emulador. Con valor se usa
+# tal cual y NO hay fallback. Remoto debe ser https (el http remoto está bloqueado
+# por network_security_config; solo loopback/emulador permiten cleartext). No
+# incrustes credenciales (userinfo user:pass@host): se rechaza y cae al defecto.
+# Alias de línea de comandos: -PbackendUrl o -PBACKEND_URL.
+BACKEND_URL=
+
 sdk.dir=C\:\\Users\\tu_usuario\\AppData\\Local\\Android\\Sdk

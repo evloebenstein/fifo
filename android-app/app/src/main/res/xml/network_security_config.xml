@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Política de cleartext (issue #16). Sustituye al antiguo
+  usesCleartextTraffic="true" global, que permitía http a CUALQUIER host
+  remoto y expondría el token de dispositivo en claro.
+
+  Por defecto se prohíbe cleartext (base-config). Solo se permite http en
+  loopback/emulador, que es por donde habla el backend local por defecto
+  (127.0.0.1 vía adb reverse / Docker, 10.0.2.2 en el emulador, localhost).
+  Un override remoto debe usar https: su http queda bloqueado por la plataforma.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
