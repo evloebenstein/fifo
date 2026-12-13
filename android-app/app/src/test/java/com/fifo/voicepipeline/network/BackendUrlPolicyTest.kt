@@ -18,7 +18,10 @@ import org.junit.Test
  *  - un override con credenciales (userinfo `@` en la autoridad) se rechaza y
  *    cae al defecto con fallback activo (fail-safe), también con separadores
  *    no canónicos (`https:/`, `https:/\`) que OkHttp sí parsea; un `@` en la
- *    ruta no.
+ *    ruta no;
+ *  - sin esquema reconocido (r4) no hay autoridad delimitable: cualquier `@`
+ *    se rechaza (fail closed), aunque OkHttp no envíe el esquema, porque la
+ *    URL cruda se registraría con credenciales.
  *
  * Los hosts de prueba son placeholders reservados (example.com, TEST-NET-1,
  * un túnel de ejemplo); no son destinos reales.
@@ -155,6 +158,44 @@ class BackendUrlPolicyTest {
     @Test
     fun `single slash userinfo without password is rejected and falls back to default`() {
         val withCreds = "https:/test-user@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+    }
+
+    // ── Sin esquema reconocido: fail closed ante cualquier '@' (issue #16 r4) ─
+
+    @Test
+    fun `userinfo behind unrecognized scheme is rejected and falls back to default`() {
+        // OkHttp no envía estos esquemas, pero la URL cruda llegaría al log con
+        // credenciales si pasara sanitize. Credenciales ficticias de prueba.
+        for (withCreds in listOf(
+            "my_scheme://test-user:test-pass@backend.example.com",
+            "1http://test-user:test-pass@backend.example.com"
+        )) {
+            assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+            assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+        }
+    }
+
+    @Test
+    fun `userinfo behind backslash-mangled scheme is rejected and falls back to default`() {
+        // "https\" no es un esquema RFC 3986: el ':' posterior no delimita autoridad.
+        val withCreds = "https\\test-user:test-pass@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+    }
+
+    @Test
+    fun `userinfo behind question-mark-mangled scheme is rejected and falls back to default`() {
+        val withCreds = "https?test-user:test-pass@backend.example.com"
+        assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
+        assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
+    }
+
+    @Test
+    fun `schemeless double-slash userinfo is rejected and falls back to default`() {
+        // Caso preexistente: sin esquema, "//" no puede ocultar credenciales.
+        val withCreds = "//test-user:test-pass@backend.example.com"
         assertEquals("http://127.0.0.1:8090", BackendUrlPolicy.resolve(withCreds))
         assertTrue(BackendUrlPolicy.autoFallbackEnabled(withCreds))
     }

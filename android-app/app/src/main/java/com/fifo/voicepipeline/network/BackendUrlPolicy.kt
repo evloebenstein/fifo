@@ -15,7 +15,8 @@ package com.fifo.voicepipeline.network
  *    slashes) conserva el localhost por defecto; con override lo devuelve
  *    recortando espacios externos y slashes finales (para que `url(path)` no
  *    duplique un `/`). Un override con credenciales incrustadas (userinfo
- *    `@` en la autoridad) se considera inválido y cae al defecto (fail-safe).
+ *    `@` en la autoridad, o cualquier `@` sin esquema reconocido) se considera
+ *    inválido y cae al defecto (fail-safe).
  *  - [autoFallbackEnabled]: la conmutación USB/emulador (127.0.0.1 <->
  *    10.0.2.2) solo aplica cuando NO hay override efectivo. Con override el
  *    host es fijo y no se conmuta ni se reintenta otro destino.
@@ -47,11 +48,14 @@ internal object BackendUrlPolicy {
     }
 
     /**
-     * True si la autoridad contiene `@`, es decir credenciales incrustadas
-     * (`user:pass@host`). La autoridad empieza tras un `scheme:` opcional y
-     * cualquier corrida de `/` o `\` (OkHttp también acepta `https:/` y
-     * `https:/\` como separadores) y termina en el primer `/`, `\`, `?` o `#`.
-     * Un `@` en la ruta, la query o el fragmento no es userinfo y no se rechaza.
+     * True si la URL puede incrustar credenciales (`user:pass@host`). Con un
+     * esquema reconocido, la autoridad empieza tras el `scheme:` y cualquier
+     * corrida de `/` o `\` (OkHttp también acepta `https:/` y `https:/\` como
+     * separadores) y termina en el primer `/`, `\`, `?` o `#`; un `@` en la
+     * ruta, la query o el fragmento no es userinfo y no se rechaza. Sin esquema
+     * reconocido no hay autoridad delimitable: fail closed ante cualquier `@`
+     * en la cadena, porque la URL cruda se registraría con credenciales aunque
+     * OkHttp no envíe ese esquema.
      */
     private fun hasUserinfo(url: String): Boolean {
         var start = 0
@@ -59,6 +63,8 @@ internal object BackendUrlPolicy {
         if (schemeEnd > 0 && isScheme(url, schemeEnd)) {
             start = schemeEnd + 1
             while (start < url.length && (url[start] == '/' || url[start] == '\\')) start++
+        } else {
+            return url.contains('@')
         }
         var end = start
         while (end < url.length && url[end] != '/' && url[end] != '\\' &&
