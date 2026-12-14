@@ -697,7 +697,7 @@ fun ProfileScreen(
             // 3.4b Compañía espontánea (issue #23)
             Text(
                 text = "Compañía espontánea",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -724,10 +724,9 @@ fun ProfileScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Que Fifo proponga temas por su cuenta",
-                                fontSize = 18.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = FifoColors.LightTextPrimary,
-                                lineHeight = 24.sp
+                                color = FifoColors.LightTextPrimary
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -744,9 +743,8 @@ fun ProfileScreen(
                     Text(
                         text = "Piensa una vez al día algo que puede venirte bien y te lo comenta " +
                             "al saludarte o al empezar una ruta. Si no tiene nada fresco, guarda silencio.",
-                        fontSize = 18.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 26.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.LightTextSecondary
                     )
                 }
             }
@@ -780,7 +778,7 @@ fun ProfileScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Asistente en Llamadas y Videollamadas",
-                            fontSize = 15.sp,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.LightTextPrimary
                         )
@@ -790,9 +788,8 @@ fun ProfileScreen(
                                 "Activo · Fifo te escucha y cuelga en llamadas de celular, WhatsApp o WeChat."
                             else
                                 "Pendiente · Toca aquí para ver los pasos de activación en tu teléfono.",
-                            fontSize = 12.sp,
-                            color = if (isA11yActive) Color(0xFF15803D) else Color(0xFFB45309),
-                            lineHeight = 16.sp
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isA11yActive) Color(0xFF15803D) else Color(0xFFB45309)
                         )
                     }
                     Icon(
