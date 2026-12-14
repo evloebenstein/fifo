@@ -62,7 +62,11 @@ fun ActivitiesScreen(
     var selectedActivityForInvite by remember { mutableStateOf<CommunityActivityItem?>(null) }
     var selectedFriendsForInvite by remember { mutableStateOf(emptySet<String>()) }
     var isCreatingActivityDialogVisible by remember { mutableStateOf(false) }
-    var snackbarMessage by remember { mutableStateOf<String?>(null) }
+
+    // Issue #24: sin actividades sembradas, "Comunidad (0)" puede ser un estado real.
+    // Se distingue de "sin coincidencias" (búsqueda o recomendados vacíos) para poder
+    // decir que todavía no hay encuentros sin inventar ninguno.
+    val communityIsEmpty = selectedFilter == "community" && liveActivities.isEmpty()
 
     // Filtrado de actividades: Recomendados (afinidad con gustos y Fifo) vs Comunidad completa + Búsqueda manual
     val filteredActivities = remember(liveActivities, selectedFilter, userTastes, searchQuery) {
@@ -254,14 +258,22 @@ fun ActivitiesScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "No hay actividades en esta categoría",
+                        text = if (communityIsEmpty) {
+                            "Todavía no hay encuentros"
+                        } else {
+                            "No hay actividades en esta categoría"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Puedes proponer el primer encuentro del barrio.",
+                        text = if (communityIsEmpty) {
+                            "Pulsa «Proponer un encuentro» para crear el primero."
+                        } else {
+                            "Puedes proponer el primer encuentro del barrio."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = FifoColors.SlateStrong,
                         textAlign = TextAlign.Center
@@ -370,7 +382,11 @@ fun ActivitiesScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(act.locationName, style = MaterialTheme.typography.labelMedium, color = FifoColors.SlateStrong)
                                 }
-                                Text(act.distanceLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.SlateStrong)
+                                // Issue #24: una actividad creada sin medición no tiene
+                                // distancia; mostrar "Cerca de ti" sería una promesa falsa.
+                                if (act.distanceLabel.isNotBlank()) {
+                                    Text(act.distanceLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.SlateStrong)
+                                }
                             }
 
                             // Tags de Gustos e Intereses Relacionados
@@ -1014,7 +1030,14 @@ fun ActivitiesScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("${act.locationName} · ${act.distanceLabel}", style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
+                                    Text(
+                                        text = if (act.distanceLabel.isNotBlank()) {
+                                            "${act.locationName} · ${act.distanceLabel}"
+                                        } else {
+                                            act.locationName
+                                        },
+                                        style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary
+                                    )
                                     Text(if (act.spotsRemaining > 0) "Quedan ${act.spotsRemaining} cupos" else "Cupos completos", style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
                                 }
                             }

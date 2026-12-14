@@ -160,7 +160,11 @@ fun ProfileScreen(
     var fifoSpeechRate by remember { mutableStateOf("Pausado") }
     var textSizeSelection by remember { mutableStateOf("Grande") }
     var highContrast by remember { mutableStateOf(false) }
-    var nightQuietHours by remember { mutableStateOf(true) }
+    // Issue #24: "Silencio nocturno" se quita. `nightQuietHours` era un estado local
+    // de la pantalla: no se persistía, no llegaba al pipeline ni a UtterancePolicy, y
+    // su propia descripción prometía que Fifo callaría de 22:00 a 08:00. Cablearlo
+    // exigiría persistencia, hora, y una política de silencio en TTS/avisos; dejar un
+    // interruptor a medio conectar en un control de descanso es peor que quitarlo.
 
     // Opciones técnicas avanzadas colapsables
     var isAdvancedTechOpen by remember { mutableStateOf(false) }
@@ -490,35 +494,6 @@ fun ProfileScreen(
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(color = Color(0xFFF1F5F9))
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Horario de descanso nocturno
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Silencio nocturno",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = FifoColors.LightTextPrimary
-                            )
-                            Text(
-                                text = "Fifo no emitirá sonidos entre las 22:00 y las 08:00 para cuidar tu descanso.",
-                                fontSize = 12.sp,
-                                color = FifoColors.LightTextSecondary,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Switch(
-                            checked = nightQuietHours,
-                            onCheckedChange = { nightQuietHours = it }
-                        )
-                    }
                 }
             }
 
