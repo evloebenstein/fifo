@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Barras de sistema y fondo de ventana alineados con el navy de marca
+         (FifoColors.DarkBackground / NavyPrimary, issue #18) en vez del
+         negro #0D0D0D que no existía en la paleta. El tema Compose real
+         (claro/oscuro) lo aplica FifoTheme en MainActivity.setContent.
+         Edge-to-edge con insets queda para los issues de rediseño de
+         pantallas: hoy welcome/login son oscuros y la app principal clara. -->
     <style name="Theme.FifoVoicePipeline" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#FF0D0D0D</item>
-        <item name="android:navigationBarColor">#FF0D0D0D</item>
-        <item name="android:windowBackground">#FF0D0D0D</item>
+        <item name="android:statusBarColor">#FF141A2D</item>
+        <item name="android:navigationBarColor">#FF141A2D</item>
+        <item name="android:windowBackground">#FF141A2D</item>
     </style>
 </resources>

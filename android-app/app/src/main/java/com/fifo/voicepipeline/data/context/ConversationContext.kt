@@ -2,6 +2,7 @@ package com.fifo.voicepipeline.data.context
 
 import com.fifo.voicepipeline.data.model.CurrentLocationInfo
 import com.fifo.voicepipeline.data.model.DeepContextResult
+import com.fifo.voicepipeline.data.model.UserProfileData
 import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
 import com.fifo.voicepipeline.pipeline.session.ConversationContextProvider
@@ -16,7 +17,14 @@ import java.util.Locale
  * 2. ubicación GPS o domicilio estimado;
  * 3. contexto de la ruta activa;
  * 4. memoria episódica compacta (perfil, gustos, contactos, recordatorios, última charla);
- * 5. la política de recuperación de memoria como guía del prompt.
+ * 5. enriquecimiento del perfil ya sincronizado (bioAi, interestTags, rutinas y
+ *    memoria contextual de contactos) como bloque propio y con presupuesto duro;
+ * 6. la política de recuperación de memoria como guía del prompt.
+ *
+ * El bloque 5 existe porque ese material el backend ya lo calcula y lo guarda, pero
+ * **no** entra en la ventana compacta de `<80 tokens`: mezclarlo ahí rompería el
+ * presupuesto de la capa 1. Por eso se compone aparte, se recorta con
+ * [ENRICHMENT_MAX_WORDS] y nunca se inventa: un campo vacío omite su línea.
  *
  * La guía es **texto de sistema**, no una locución: el LLM sigue redactando la
  * respuesta. Los cinco disparadores viven aquí, en un solo lugar.
@@ -55,6 +63,11 @@ class ConversationContext(
             append(compactMemory).append("\n")
         }
 
+        val enrichment = buildEnrichmentContext(current)
+        if (enrichment.isNotBlank()) {
+            append(enrichment).append("\n")
+        }
+
         append(MEMORY_RECOVERY_GUIDE)
     }.trim()
 
@@ -72,6 +85,92 @@ class ConversationContext(
             return remote
         }
         return memory.searchDeepLocal(query)
+    }
+
+    /**
+     * Bloque de enriquecimiento del perfil para el system prompt (#21).
+     *
+     * El backend ya calcula y sincroniza `bioAi`, `interestTags`, las rutinas
+     * diarias y la memoria contextual de los contactos, pero nada de eso llegaba
+     * al modelo: la ventana compacta tiene un presupuesto propio (<80 tokens) que
+     * no debe crecer. Por eso se compone un bloque aparte, después de la memoria
+     * compacta y antes de la guía de recuperación.
+     *
+     * Reglas:
+     * - Solo LEE estado ya cargado (`identity.userProfile`, `memory.dailyRoutines`,
+     *   `memory.relationalContacts`, `memory.tastes`): sin red, sin bloqueos.
+     * - Es payload del prompt, no una frase para locutar; el LLM redacta.
+     * - Presupuesto duro de [ENRICHMENT_MAX_WORDS] palabras para todo el bloque:
+     *   las líneas entran por prioridad (bio, etiquetas, rutinas, contactos) y la
+     *   que desborda se recorta o se descarta. Así el costo extra por turno queda
+     *   acotado aunque el backend devuelva campos enormes.
+     * - Un campo vacío omite su línea completa: sin etiquetas huecas y sin
+     *   inventar nada.
+     */
+    private fun buildEnrichmentContext(profile: UserProfileData): String {
+        // La ventana compacta ya muestra los 4 primeros gustos en "Intereses y
+        // gustos"; repetirlos aquí sería pagar tokens dos veces por lo mismo.
+        val compactTastes = memory.tastes.value
+            .mapNotNull { it.trim().ifBlank { null } }
+            .take(COMPACT_TASTE_LIMIT)
+            .map { it.lowercase(Locale.ROOT) }
+            .toSet()
+
+        val bio = profile.bioAi.trim().take(BIO_MAX_CHARS).trim()
+        val tags = profile.interestTags
+            .mapNotNull { it.trim().ifBlank { null } }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .filter { it.lowercase(Locale.ROOT) !in compactTastes }
+            .take(TAG_MAX_ITEMS)
+            .joinToString(", ") { takeWords(it, TAG_MAX_WORDS) }
+        val routines = memory.dailyRoutines.value
+            .filter { it.isActive && it.routineName.isNotBlank() }
+            .sortedByDescending { it.confidenceScore }
+            .take(ROUTINE_MAX_ITEMS)
+            .joinToString("; ") { routine ->
+                val whenLabel = routine.typicalTimeStr?.trim()?.ifBlank { null }
+                    ?: routine.timeAnchor.trim()
+                "$whenLabel ${takeWords(routine.routineName, ROUTINE_NAME_MAX_WORDS)}".trim()
+            }
+        val contacts = memory.relationalContacts.value
+            .mapNotNull { contact ->
+                contact.contextualMemory?.trim()?.ifBlank { null }?.let { contact to it }
+            }
+            .sortedByDescending { it.first.closenessScore }
+            .take(CONTACT_MAX_ITEMS)
+            .joinToString("; ") { (contact, note) ->
+                "${contact.contactName.trim()}: ${note.take(CONTACT_NOTE_MAX_CHARS)}"
+            }
+
+        val candidateLines = listOfNotNull(
+            bio.ifBlank { null }?.let { "BIO:" to it },
+            tags.ifBlank { null }?.let { "ETIQUETAS:" to it },
+            routines.ifBlank { null }?.let { "RUTINAS:" to it },
+            contacts.ifBlank { null }?.let { "CONTACTOS:" to it }
+        )
+        if (candidateLines.isEmpty()) return ""
+
+        var budget = ENRICHMENT_MAX_WORDS - wordCount(ENRICHMENT_HEADER)
+        val kept = ArrayList<String>(candidateLines.size)
+        for ((label, body) in candidateLines) {
+            val labelWords = wordCount(label)
+            if (budget <= labelWords) continue
+            val line = "$label $body"
+            if (wordCount(line) <= budget) {
+                kept += line
+                budget -= wordCount(line)
+                continue
+            }
+            val room = budget - labelWords
+            if (room < LINE_MIN_WORDS) continue
+            val trimmed = takeWords(body, room)
+            if (trimmed.isBlank()) continue
+            kept += "$label $trimmed"
+            budget -= labelWords + wordCount(trimmed)
+        }
+        if (kept.isEmpty()) return ""
+
+        return (listOf(ENRICHMENT_HEADER) + kept).joinToString("\n")
     }
 
     private fun buildTemporalContext(): String {
@@ -104,6 +203,32 @@ class ConversationContext(
     }
 
     private companion object {
+        /** Presupuesto duro del bloque de enriquecimiento (#21): costo extra por turno. */
+        const val ENRICHMENT_MAX_WORDS = 60
+        const val ENRICHMENT_HEADER = "PERFIL ENRIQUECIDO:"
+
+        const val BIO_MAX_CHARS = 140
+        const val TAG_MAX_ITEMS = 5
+        const val TAG_MAX_WORDS = 3
+        const val ROUTINE_MAX_ITEMS = 2
+        const val ROUTINE_NAME_MAX_WORDS = 4
+        const val CONTACT_MAX_ITEMS = 2
+        const val CONTACT_NOTE_MAX_CHARS = 80
+
+        /** Espejo del `take(4)` de gustos en `buildCompactContextWindow`. */
+        const val COMPACT_TASTE_LIMIT = 4
+
+        /** Por debajo de esto una línea no aporta nada y se descarta entera. */
+        const val LINE_MIN_WORDS = 4
+
+        val WHITESPACE = Regex("\\s+")
+
+        private fun wordCount(text: String): Int =
+            if (text.isBlank()) 0 else text.trim().split(WHITESPACE).size
+
+        private fun takeWords(text: String, limit: Int): String =
+            text.trim().split(WHITESPACE).filter { it.isNotBlank() }.take(limit).joinToString(" ")
+
         /**
          * Política de recuperación (ADR-0049). Es una guía del system prompt, no
          * una frase enlatada: describe cuándo buscar y qué hacer si no hay
