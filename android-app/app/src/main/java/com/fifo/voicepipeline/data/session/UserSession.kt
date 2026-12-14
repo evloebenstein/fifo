@@ -263,7 +263,9 @@ class UserSession(
     fun loadLocalState(userId: String) {
         identity.loadUser(userId)
         memory.loadUserData(userId)
-        database.communityActivities.seedDefaultCommunityActivitiesIfEmpty(userId)
+        // Issue #24: aquí se sembraban cuatro actividades de comunidad inventadas.
+        // `community` lee lo que realmente hay en SQLite, que es lo que el backend
+        // sincroniza o lo que la persona creó; si no hay nada, la pantalla lo dice.
         community.loadInitialData(userId)
         device.load()
     }

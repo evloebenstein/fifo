@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import android.content.Intent
 import android.net.Uri
@@ -30,8 +29,9 @@ import android.provider.Settings
 import com.fifo.voicepipeline.data.FifoContentFilter
 import com.fifo.voicepipeline.data.local.FifoDatabaseHelper
 import com.fifo.voicepipeline.service.FifoAccessibilityService
-import com.fifo.voicepipeline.ui.components.BackgroundMicGuideDialog
 import com.fifo.voicepipeline.ui.components.CallAssistantGuideDialog
+import com.fifo.voicepipeline.ui.components.openFifoAppSettings
+import com.fifo.voicepipeline.ui.copy.FifoMicPermissionCopy
 import com.fifo.voicepipeline.ui.components.FifoFace
 import com.fifo.voicepipeline.ui.components.GoogleIcon
 import com.fifo.voicepipeline.ui.components.GoogleSignInButton
@@ -87,7 +87,6 @@ fun OnboardingScreen(
         )
     }
     var showCallGuideDialogInSetup by remember { mutableStateOf(false) }
-    var showMicGuideDialogInSetup by remember { mutableStateOf(false) }
 
     // Datos recopilados en el Setup
     var fullName by remember {
@@ -208,7 +207,7 @@ fun OnboardingScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Atrás",
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     color = FifoColors.LightTextPrimary
                 )
@@ -230,7 +229,7 @@ fun OnboardingScreen(
                         SetupPhase.SETUP_PERMISSIONS -> "Permisos del teléfono"
                         SetupPhase.FIFO_SETUP_READY -> "Setup completado"
                     },
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = FifoColors.NavyPrimary,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -258,14 +257,14 @@ fun OnboardingScreen(
                     Column {
                         Text(
                             text = "tu amigo fifo",
-                            fontSize = 17.sp,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Text(
                             text = "A tu ritmo, sin prisa.",
-                            fontSize = 12.sp,
-                            color = FifoColors.LightTextSecondary
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FifoColors.SlateStrong
                         )
                     }
                 }
@@ -275,16 +274,15 @@ fun OnboardingScreen(
 
             Text(
                 text = "Crea tu cuenta",
-                fontSize = 26.sp,
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Ingresa tus datos básicos para comenzar. Tu robot Fifo te ayudará con el resto de la configuración hablando contigo.",
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                color = FifoColors.LightTextSecondary
+                text = "Ingresa tus datos básicos. Fifo hará el resto del setup hablando contigo.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = FifoColors.SlateStrong
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -300,25 +298,25 @@ fun OnboardingScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.weight(1f), color = FifoColors.SlateBorder)
                 Text(
-                    text = "O COMPLETA EL FORMULARIO",
-                    fontSize = 11.sp,
+                    text = "O completa el formulario",
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = FifoColors.LightTextMuted,
+                    color = FifoColors.SlateStrong,
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.weight(1f), color = FifoColors.SlateBorder)
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Text("Nombre completo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Nombre completo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = fullName,
                 onValueChange = { fullName = it },
-                placeholder = { Text("Ej. María González", color = FifoColors.LightTextMuted) },
+                placeholder = { Text("Ej. María González", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.White,
@@ -332,12 +330,12 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Text("Correo electrónico", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Correo electrónico", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
-                placeholder = { Text("tu.correo@ejemplo.cl", color = FifoColors.LightTextMuted) },
+                placeholder = { Text("tu.correo@ejemplo.cl", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.White,
@@ -351,7 +349,7 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Text("Contraseña", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Contraseña", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = password,
@@ -401,7 +399,7 @@ fun OnboardingScreen(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Continuar con este correo", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Continuar con este correo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.width(8.dp))
                     Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
@@ -471,14 +469,14 @@ fun OnboardingScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Cuenta de Google conectada",
-                                fontSize = 11.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF166534)
+                                color = FifoColors.SuccessInk
                             )
                             Text(
                                 text = initialGoogleUser.email,
-                                fontSize = 12.sp,
-                                color = Color(0xFF15803D),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FifoColors.SuccessStrong,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -490,9 +488,9 @@ fun OnboardingScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             // ── Campo 1: Tu Nombre y Apellido (100% editable) ──
-            Text("Tu Nombre y Apellido", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Tu Nombre y Apellido", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(4.dp))
-            Text("Puedes editarlo aquí. Así te llamará Fifo y te reconocerán tus amigos:", fontSize = 11.sp, color = FifoColors.LightTextSecondary)
+            Text("Así te llamará Fifo y te reconocerán tus amigos:", style = MaterialTheme.typography.bodySmall, color = FifoColors.SlateStrong)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = fullName,
@@ -506,7 +504,7 @@ fun OnboardingScreen(
                         usernameHandle = newRecs.first()
                     }
                 },
-                placeholder = { Text("Ej. María González", color = FifoColors.LightTextMuted) },
+                placeholder = { Text("Ej. María González", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                 isError = !nameModeration.isValid && fullName.isNotBlank(),
                 leadingIcon = {
                     Icon(
@@ -521,7 +519,7 @@ fun OnboardingScreen(
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = "Borrar",
-                                tint = Color(0xFF94A3B8),
+                                tint = FifoColors.LightTextMuted,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -554,8 +552,8 @@ fun OnboardingScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = nameModeration.message ?: "Nombre no permitido por seguridad o respeto",
-                        fontSize = 11.sp,
-                        color = Color(0xFFDC2626),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.ErrorStrong,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -564,9 +562,9 @@ fun OnboardingScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             // ── Campo 2: Tu @ID de usuario en Fifo (100% editable) ──
-            Text("Tu @ID de usuario en Fifo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Tu @ID de usuario en Fifo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(4.dp))
-            Text("Tus amigos y familiares podrán buscarte escribiendo este @ID", fontSize = 11.sp, color = FifoColors.LightTextSecondary)
+            Text("Tus amigos y familiares podrán buscarte escribiendo este @ID", style = MaterialTheme.typography.bodySmall, color = FifoColors.SlateStrong)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = usernameHandle,
@@ -576,7 +574,7 @@ fun OnboardingScreen(
                 },
                 placeholder = {
                     val pName = if (firstName.isNotBlank() && !firstName.equals("Usuario", ignoreCase = true)) firstName.lowercase() else "amigo"
-                    Text("Ej. @${pName}_real", color = FifoColors.LightTextMuted)
+                    Text("Ej. @${pName}_real", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong)
                 },
                 isError = (!handleModeration.isValid || isHandleTaken) && cleanHandle.isNotBlank(),
                 leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = Color(0xFF0284C7)) },
@@ -596,16 +594,16 @@ fun OnboardingScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "No permitido",
-                                    color = Color(0xFFDC2626),
-                                    fontSize = 11.sp,
+                                    color = FifoColors.ErrorStrong,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         } else if (isHandleTaken) {
                             Text(
                                 text = "Ocupado",
-                                color = Color(0xFFDC2626),
-                                fontSize = 11.sp,
+                                color = FifoColors.ErrorStrong,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(end = 12.dp)
                             )
@@ -623,8 +621,8 @@ fun OnboardingScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Disponible",
-                                    color = Color(0xFF16A34A),
-                                    fontSize = 11.sp,
+                                    color = FifoColors.SuccessStrong,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -658,8 +656,8 @@ fun OnboardingScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = handleModeration.message ?: "Este @ID no está permitido por seguridad o respeto",
-                        fontSize = 11.sp,
-                        color = Color(0xFFDC2626),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.ErrorStrong,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -678,7 +676,7 @@ fun OnboardingScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Sugerencias de Fifo según tu nombre:",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = FifoColors.NavyPrimary
                         )
@@ -696,7 +694,7 @@ fun OnboardingScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Ver más",
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = FifoColors.NavyPrimary
                         )
@@ -714,7 +712,7 @@ fun OnboardingScreen(
                         Surface(
                             onClick = { usernameHandle = sug },
                             shape = RoundedCornerShape(18.dp),
-                            color = if (isSelected) FifoColors.NavyPrimary else Color(0xFFF1F5F9),
+                            color = if (isSelected) FifoColors.NavyPrimary else FifoColors.SlateSurface,
                             border = androidx.compose.foundation.BorderStroke(
                                 1.dp,
                                 if (isSelected) FifoColors.NavyPrimary else Color(0xFFCBD5E1)
@@ -726,7 +724,7 @@ fun OnboardingScreen(
                             ) {
                                 Text(
                                     text = sug,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSelected) Color.White else FifoColors.LightTextPrimary
                                 )
@@ -779,7 +777,7 @@ fun OnboardingScreen(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Guardar @ID y continuar", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Guardar @ID y continuar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.width(8.dp))
                     Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
@@ -818,7 +816,7 @@ fun OnboardingScreen(
 
                     Text(
                         text = "¡Ahora prende a tu robot Fifo!",
-                        fontSize = 22.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.NavyPrimary,
                         textAlign = TextAlign.Center
@@ -827,10 +825,9 @@ fun OnboardingScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "Presiona el botón de encendido de tu Fifo. Una vez encendido, Fifo te hará unas preguntas para completar el setup por ti.",
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp,
-                        color = FifoColors.LightTextSecondary,
+                        text = "Presiona el botón de encendido de tu Fifo. Fifo te hará las preguntas restantes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FifoColors.SlateStrong,
                         textAlign = TextAlign.Center
                     )
 
@@ -851,13 +848,13 @@ fun OnboardingScreen(
                             Column {
                                 Text(
                                     text = "Fifo se encargará del resto",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Te preguntará tu cumpleaños, cómo te identificas y qué cosas te gustan.",
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                                 )
                             }
@@ -874,7 +871,7 @@ fun OnboardingScreen(
                             .fillMaxWidth()
                             .height(52.dp)
                     ) {
-                        Text("Ya encendí a Fifo · Iniciar preguntas", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Ya encendí a Fifo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -893,12 +890,12 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            Text("Día y mes de cumpleaños", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Día y mes de cumpleaños", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = birthDayMonth,
                 onValueChange = { birthDayMonth = it },
-                placeholder = { Text("Ej. 14 de Mayo", color = FifoColors.LightTextMuted) },
+                placeholder = { Text("Ej. 14 de Mayo", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.White,
@@ -912,12 +909,12 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Text("Año de nacimiento", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Año de nacimiento", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = birthYear,
                 onValueChange = { birthYear = it },
-                placeholder = { Text("Ej. 1958", color = FifoColors.LightTextMuted) },
+                placeholder = { Text("Ej. 1958", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.White,
@@ -947,7 +944,7 @@ fun OnboardingScreen(
                     Column {
                         Text(
                             text = if (ageCalculated.isNotBlank()) "Edad estimada: $ageCalculated años" else "Ingresa tu año de nacimiento",
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -957,7 +954,7 @@ fun OnboardingScreen(
                             } else {
                                 "Fifo recordará tu cumpleaños para felicitarte y celebrar contigo."
                             },
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                         )
                     }
@@ -974,7 +971,7 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("Siguiente pregunta de Fifo →", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Siguiente pregunta de Fifo →", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Spacer(modifier = Modifier.height(36.dp))
@@ -1030,14 +1027,14 @@ fun OnboardingScreen(
                             Column {
                                 Text(
                                     text = option,
-                                    fontSize = 15.sp,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isSelected) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                 )
                                 Text(
                                     text = desc,
-                                    fontSize = 11.sp,
-                                    color = FifoColors.LightTextSecondary
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FifoColors.SlateStrong
                                 )
                             }
                         }
@@ -1055,7 +1052,7 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("Siguiente pregunta de Fifo →", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Siguiente pregunta de Fifo →", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Spacer(modifier = Modifier.height(36.dp))
@@ -1072,12 +1069,12 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            Text("Ciudad o lugar de residencia", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+            Text("Ciudad o lugar de residencia", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedTextField(
                 value = city,
                 onValueChange = { city = it },
-                placeholder = { Text("Ej. Santiago, Chile", color = FifoColors.LightTextMuted) },
+                placeholder = { Text("Ej. Santiago, Chile", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.White,
@@ -1091,7 +1088,7 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Text("Sugerencias rápidas:", fontSize = 12.sp, color = FifoColors.LightTextSecondary)
+            Text("Sugerencias rápidas:", style = MaterialTheme.typography.labelLarge, color = FifoColors.SlateStrong)
             Spacer(modifier = Modifier.height(8.dp))
 
             val quickCities = listOf("Santiago, Chile", "Valparaíso", "Concepción", "La Serena", "Viña del Mar")
@@ -1108,7 +1105,7 @@ fun OnboardingScreen(
                     ) {
                         Text(
                             text = item,
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = FifoColors.NavyPrimary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1127,7 +1124,7 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("Siguiente pregunta de Fifo →", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Siguiente pregunta de Fifo →", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Spacer(modifier = Modifier.height(36.dp))
@@ -1193,7 +1190,7 @@ fun OnboardingScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = item,
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.bodySmall,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (isSelected) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
@@ -1223,9 +1220,8 @@ fun OnboardingScreen(
                     FifoFace(size = 28.dp, isDarkTheme = false)
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "Si falta algún gusto no te preocupes: Fifo te irá escuchando en tus charlas diarias para agregar más detalles a tu perfil.",
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
+                        text = "Si falta algún gusto, Fifo lo irá sumando en sus charlas contigo.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                     )
                 }
@@ -1241,7 +1237,7 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("Siguiente: Permisos y Llamadas →", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Siguiente: Permisos y Llamadas →", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Spacer(modifier = Modifier.height(36.dp))
@@ -1284,14 +1280,14 @@ fun OnboardingScreen(
                     Column {
                         Text(
                             text = "Permisos de Fifo",
-                            fontSize = 17.sp,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Text(
                             text = "Para escucharte y ayudarte con tus llamadas.",
-                            fontSize = 12.sp,
-                            color = FifoColors.LightTextSecondary
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FifoColors.SlateStrong
                         )
                     }
                 }
@@ -1301,21 +1297,22 @@ fun OnboardingScreen(
 
             Text(
                 text = "Configuración del celular",
-                fontSize = 22.sp,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Para que tu experiencia sea completa, Fifo necesita acceso a las funciones del teléfono.",
-                fontSize = 13.sp,
-                color = FifoColors.LightTextSecondary,
-                lineHeight = 18.sp
+                style = MaterialTheme.typography.bodyMedium,
+                color = FifoColors.SlateStrong,
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // ── Tarjeta 1: Micrófono Continuo 24/7 (Permitir Siempre) ──
+            // ── Tarjeta 1: Micrófono Continuo 24/7 ──
+            // Única superficie donde se explica el permiso completo (issue #36).
+            // El diálogo guía se borró: repetía esta misma instrucción con otras palabras.
             Surface(
                 color = Color(0xFFF0F9FF),
                 shape = RoundedCornerShape(22.dp),
@@ -1327,34 +1324,25 @@ fun OnboardingScreen(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
-                                .background(Color(0xFF0284C7), CircleShape),
+                                .background(FifoColors.BluePrimary, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "1. Micrófono Continuo 24/7",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FifoColors.NavyPrimary
-                            )
-                            Text(
-                                text = "CLAVE · Configurar en 'Permitir siempre'",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF0284C7)
-                            )
-                        }
+                        Text(
+                            text = "1. ${FifoMicPermissionCopy.TITLE}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = FifoColors.NavyPrimary
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Para que Fifo pueda escucharte y responderte al decir «Fifo» en cualquier momento —incluso con la pantalla apagada, en el bolsillo o mientras usas otras apps (como WhatsApp o el navegador)—, tu celular debe tener el micrófono en «Permitir siempre».",
-                        fontSize = 12.sp,
+                        text = FifoMicPermissionCopy.INSTRUCTION,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = FifoColors.NavyPrimary,
-                        lineHeight = 17.sp
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1364,18 +1352,17 @@ fun OnboardingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Aviso para celulares Xiaomi / POCO: El sistema silencia el micrófono al salir de la app si no configuras «Permitir siempre» e «Inicio automático».",
-                            fontSize = 11.sp,
+                            text = FifoMicPermissionCopy.XIAOMI_NOTICE,
+                            style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF92400E),
-                            lineHeight = 15.sp,
                             modifier = Modifier.padding(8.dp)
                         )
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        onClick = { showMicGuideDialogInSetup = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                        onClick = { context.openFifoAppSettings() },
+                        colors = ButtonDefaults.buttonColors(containerColor = FifoColors.BluePrimary),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1384,8 +1371,8 @@ fun OnboardingScreen(
                         Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Configurar Micrófono 'Permitir siempre' →",
-                            fontSize = 13.sp,
+                            text = FifoMicPermissionCopy.OPEN_SETTINGS_ACTION,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
@@ -1404,16 +1391,15 @@ fun OnboardingScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(24.dp))
+                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = FifoColors.LightTextSecondary, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("2. Otras funciones básicas del teléfono", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
+                        Text("2. Otras funciones básicas del teléfono", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "• Llamadas y Contactos: Para saber quién llama y contestar por voz.\n• Bluetooth: Para conectar con tu robot Fifo.\n• Ubicación: Para decirte dónde estás o guiarte a locales.",
-                        fontSize = 12.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 18.sp
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FifoColors.SlateStrong,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
@@ -1431,7 +1417,7 @@ fun OnboardingScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().height(44.dp)
                     ) {
-                        Text("Revisar Permisos de la App", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Revisar Permisos de la App", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1456,26 +1442,25 @@ fun OnboardingScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "2. Asistente en Llamadas",
-                                fontSize = 15.sp,
+                                text = "3. Asistente en Llamadas",
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = FifoColors.NavyPrimary
                             )
                             Text(
                                 text = if (isA11yActive) "¡Activo y listo!" else "Recomendado para llamadas",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isA11yActive) Color(0xFF16A34A) else Color(0xFFD97706)
+                                color = if (isA11yActive) FifoColors.SuccessStrong else FifoColors.SlateStrong
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Permite que Fifo te escuche y pueda colgar o contestar en llamadas normales de celular, WhatsApp, WeChat o videollamadas.",
-                        fontSize = 12.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 17.sp
+                        text = "Fifo contesta y cuelga en llamadas de celular, WhatsApp, WeChat y videollamadas.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FifoColors.SlateStrong,
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1483,22 +1468,22 @@ fun OnboardingScreen(
                     if (!isA11yActive) {
                         Button(
                             onClick = { showCallGuideDialogInSetup = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                            colors = ButtonDefaults.buttonColors(containerColor = FifoColors.BluePrimary),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().height(46.dp)
                         ) {
-                            Text("Ver pasos de activación (Xiaomi / Android)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("Ver pasos de activación (Xiaomi / Android)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     } else {
                         Surface(
-                            color = Color(0xFFDCFCE7),
+                            color = FifoColors.SuccessContainerLight,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "Fifo podrá asistirte durante cualquier llamada o videollamada.",
-                                fontSize = 12.sp,
-                                color = Color(0xFF166534),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FifoColors.SuccessInk,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(10.dp)
                             )
@@ -1517,7 +1502,7 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("Continuar a Resumen Final →", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Continuar a Resumen Final →", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Spacer(modifier = Modifier.height(36.dp))
@@ -1551,7 +1536,7 @@ fun OnboardingScreen(
 
                     Text(
                         text = "¡Setup completado por Fifo!",
-                        fontSize = 22.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.NavyPrimary,
                         textAlign = TextAlign.Center
@@ -1561,8 +1546,8 @@ fun OnboardingScreen(
 
                     Text(
                         text = "Fifo registró tus datos y preparó tu perfil a partir de tus respuestas.",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FifoColors.SlateStrong,
                         textAlign = TextAlign.Center
                     )
 
@@ -1572,13 +1557,13 @@ fun OnboardingScreen(
                     Surface(
                         color = Color(0xFFF8FAFC),
                         shape = RoundedCornerShape(18.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.SlateBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
                                 text = "Resumen de tu perfil:",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = FifoColors.NavyPrimary
                             )
@@ -1593,7 +1578,7 @@ fun OnboardingScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "Gustos que Fifo recordará:",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
@@ -1609,7 +1594,7 @@ fun OnboardingScreen(
                                     ) {
                                         Text(
                                             text = item,
-                                            fontSize = 11.sp,
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = FifoColors.NavyPrimary,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
@@ -1646,7 +1631,7 @@ fun OnboardingScreen(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("¡Empezar a hablar con Fifo!", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("¡Empezar a hablar con Fifo!", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             Spacer(modifier = Modifier.width(8.dp))
                             Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
@@ -1660,12 +1645,6 @@ fun OnboardingScreen(
         if (showCallGuideDialogInSetup) {
             CallAssistantGuideDialog(
                 onDismiss = { showCallGuideDialogInSetup = false }
-            )
-        }
-
-        if (showMicGuideDialogInSetup) {
-            BackgroundMicGuideDialog(
-                onDismiss = { showMicGuideDialogInSetup = false }
             )
         }
     }
@@ -1700,13 +1679,13 @@ private fun FifoConversationHeader(
                 Column {
                     Text(
                         text = "Fifo pregunta:",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = FifoColors.BlueAccentDark
+                        color = FifoColors.BluePrimary
                     )
                     Text(
                         text = questionTitle,
-                        fontSize = 17.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.NavyPrimary
                     )
@@ -1722,8 +1701,7 @@ private fun FifoConversationHeader(
             ) {
                 Text(
                     text = "« $questionSpeech »",
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = FifoColors.NavyPrimary,
                     modifier = Modifier.padding(14.dp)
@@ -1749,14 +1727,14 @@ private fun SetupSummaryRow(
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = label,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
-            color = FifoColors.LightTextSecondary
+            color = FifoColors.SlateStrong
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = value,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Bold,
             color = FifoColors.LightTextPrimary
         )

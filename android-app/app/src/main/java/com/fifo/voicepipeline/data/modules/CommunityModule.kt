@@ -166,8 +166,13 @@ class CommunityModule(
     /**
      * Fábrica de una actividad creada desde la UI o por voz.
      *
-     * El id, el cupo restante y el nombre del organizador se resuelven aquí para
-     * que la pantalla no componga el modelo ni el accessor duplique la regla.
+     * El id y el nombre del organizador se resuelven aquí para que la pantalla no
+     * componga el modelo ni el accessor duplique la regla. Los cupos y la distancia
+     * **no** se redactan: al crear un encuentro nadie sabe aún cuántos van a
+     * asistir ni a qué distancia está, y ese texto se publica al backend como etiqueta
+     * (issue #24). Lo real viaja en [CommunityActivityItem.spotsMax] y
+     * `spotsTaken`; la etiqueta de cupos aparece cuando alguien se inscribe por
+     * [toggleJoinActivity], que sí conoce el conteo.
      */
     fun createActivity(
         title: String,
@@ -186,12 +191,12 @@ class CommunityModule(
             id = newId,
             title = title.trim(),
             description = description.trim(),
-            spotsLabel = "Quedan ${spotsMax - 1} cupos",
+            spotsLabel = "",
             spotsMax = spotsMax,
             spotsTaken = 1,
             dateLabel = dateLabel.trim(),
             locationName = locationName.trim(),
-            distanceLabel = "Cerca de tu sector",
+            distanceLabel = "",
             iconCategory = iconCategory,
             organizerId = organizerId,
             organizerName = organizerName ?: "Vecino de la comunidad",

@@ -20,10 +20,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import android.content.Context
@@ -62,7 +62,11 @@ fun ActivitiesScreen(
     var selectedActivityForInvite by remember { mutableStateOf<CommunityActivityItem?>(null) }
     var selectedFriendsForInvite by remember { mutableStateOf(emptySet<String>()) }
     var isCreatingActivityDialogVisible by remember { mutableStateOf(false) }
-    var snackbarMessage by remember { mutableStateOf<String?>(null) }
+
+    // Issue #24: sin actividades sembradas, "Comunidad (0)" puede ser un estado real.
+    // Se distingue de "sin coincidencias" (búsqueda o recomendados vacíos) para poder
+    // decir que todavía no hay encuentros sin inventar ninguno.
+    val communityIsEmpty = selectedFilter == "community" && liveActivities.isEmpty()
 
     // Filtrado de actividades: Recomendados (afinidad con gustos y Fifo) vs Comunidad completa + Búsqueda manual
     val filteredActivities = remember(liveActivities, selectedFilter, userTastes, searchQuery) {
@@ -118,16 +122,9 @@ fun ActivitiesScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Actividades y encuentros",
-                    fontSize = 24.sp,
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = FifoColors.LightTextPrimary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Espacios pensados para tus gustos y el encuentro en comunidad.",
-                    fontSize = 13.sp,
-                    color = FifoColors.LightTextSecondary,
-                    lineHeight = 18.sp
                 )
             }
         }
@@ -153,8 +150,8 @@ fun ActivitiesScreen(
                 Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "¿Deseas crear un encuentro? Proponer plan",
-                    fontSize = 14.sp,
+                    text = "Proponer un encuentro",
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -166,7 +163,7 @@ fun ActivitiesScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Buscar evento, lugar o interés...", fontSize = 13.sp, color = FifoColors.LightTextMuted) },
+            placeholder = { Text("Buscar evento, lugar o interés...", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
             leadingIcon = {
                 Icon(Icons.Default.Search, contentDescription = "Buscar", tint = FifoColors.NavyPrimary, modifier = Modifier.size(20.dp))
             },
@@ -208,7 +205,7 @@ fun ActivitiesScreen(
                         tint = if (selectedFilter == "recommended") Color.White else FifoColors.NavyPrimary
                     )
                 },
-                label = { Text("Para ti (Recomendados)", fontSize = 13.sp, fontWeight = if (selectedFilter == "recommended") FontWeight.Bold else FontWeight.Medium) },
+                label = { Text("Para ti (Recomendados)", style = MaterialTheme.typography.labelLarge, fontWeight = if (selectedFilter == "recommended") FontWeight.Bold else FontWeight.Medium) },
                 shape = RoundedCornerShape(12.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = FifoColors.NavyPrimary,
@@ -228,7 +225,7 @@ fun ActivitiesScreen(
                         tint = if (selectedFilter == "community") Color.White else FifoColors.NavyPrimary
                     )
                 },
-                label = { Text("Comunidad (${liveActivities.size})", fontSize = 13.sp, fontWeight = if (selectedFilter == "community") FontWeight.Bold else FontWeight.Medium) },
+                label = { Text("Comunidad (${liveActivities.size})", style = MaterialTheme.typography.labelLarge, fontWeight = if (selectedFilter == "community") FontWeight.Bold else FontWeight.Medium) },
                 shape = RoundedCornerShape(12.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = FifoColors.NavyPrimary,
@@ -261,16 +258,24 @@ fun ActivitiesScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "No hay actividades en esta categoría",
-                        fontSize = 15.sp,
+                        text = if (communityIsEmpty) {
+                            "Todavía no hay encuentros"
+                        } else {
+                            "No hay actividades en esta categoría"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Puedes ser el primero en proponer un encuentro vecinal sobre lo que más te apasiona.",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary,
+                        text = if (communityIsEmpty) {
+                            "Pulsa «Proponer un encuentro» para crear el primero."
+                        } else {
+                            "Puedes proponer el primer encuentro del barrio."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.SlateStrong,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -302,67 +307,36 @@ fun ActivitiesScreen(
                             ) {
                                 // Badge del tipo de organizador (Fifo, Vecino, Taller Comunitario)
                                 when (act.organizerType) {
-                                    "fifo" -> {
-                                        Surface(
-                                            color = Color(0xFFE0F2FE),
-                                            border = BorderStroke(1.dp, Color(0xFFBAE6FD)),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF0369A1), modifier = Modifier.size(13.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Patrocinado por Fifo", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0369A1))
-                                            }
-                                        }
-                                    }
-                                    "user" -> {
-                                        val isMe = act.organizerId == userProfile.id
-                                        Surface(
-                                            color = Color(0xFFDCFCE7),
-                                            border = BorderStroke(1.dp, Color(0xFFBBF7D0)),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF15803D), modifier = Modifier.size(13.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(if (isMe) "Iniciado por ti" else "Iniciado por ${act.organizerName}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
-                                            }
-                                        }
-                                    }
-                                    else -> {
-                                        Surface(
-                                            color = Color(0xFFFEF3C7),
-                                            border = BorderStroke(1.dp, Color(0xFFFDE68A)),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(Icons.Default.Apartment, contentDescription = null, tint = Color(0xFFB45309), modifier = Modifier.size(13.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Patrocinado por ${act.organizerName}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB45309))
-                                            }
-                                        }
-                                    }
+                                    "fifo" -> OrganizerBadge(
+                                        label = "Patrocinado por Fifo",
+                                        icon = Icons.Default.Verified,
+                                        containerColor = FifoColors.BlueSoftPill,
+                                        contentColor = FifoColors.BluePrimary
+                                    )
+                                    "user" -> OrganizerBadge(
+                                        label = if (act.organizerId == userProfile.id) "Iniciado por ti" else "Iniciado por ${act.organizerName}",
+                                        icon = Icons.Default.Person,
+                                        containerColor = FifoColors.SuccessContainerLight,
+                                        contentColor = FifoColors.SuccessStrong
+                                    )
+                                    else -> OrganizerBadge(
+                                        label = "Organiza ${act.organizerName}",
+                                        icon = Icons.Default.Apartment,
+                                        containerColor = FifoColors.SlateSurface,
+                                        contentColor = FifoColors.SlateStrong
+                                    )
                                 }
 
                                 // Disponibilidad de cupos
                                 Surface(
-                                    color = if (act.spotsRemaining > 0) FifoColors.BlueSoftPill else Color(0xFFF3F4F6),
+                                    color = if (act.spotsRemaining > 0) FifoColors.BlueSoftPill else FifoColors.SlateSurface,
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Text(
                                         text = if (act.spotsRemaining > 0) "Quedan ${act.spotsRemaining} cupos" else "Cupos completos",
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (act.spotsRemaining > 0) FifoColors.NavyPrimary else FifoColors.LightTextMuted,
+                                        color = if (act.spotsRemaining > 0) FifoColors.NavyPrimary else FifoColors.SlateStrong,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
@@ -373,7 +347,7 @@ fun ActivitiesScreen(
                             // Título de la actividad
                             Text(
                                 text = act.title,
-                                fontSize = 17.sp,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = FifoColors.LightTextPrimary
                             )
@@ -382,9 +356,8 @@ fun ActivitiesScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = act.description,
-                                    fontSize = 13.sp,
-                                    color = FifoColors.LightTextSecondary,
-                                    lineHeight = 18.sp
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FifoColors.SlateStrong,
                                 )
                             }
 
@@ -394,7 +367,7 @@ fun ActivitiesScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.CalendarToday, contentDescription = null, tint = FifoColors.LightTextMuted, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(act.dateLabel, fontSize = 12.sp, color = FifoColors.LightTextPrimary, fontWeight = FontWeight.Medium)
+                                Text(act.dateLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.LightTextPrimary, fontWeight = FontWeight.Medium)
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
@@ -407,9 +380,13 @@ fun ActivitiesScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = FifoColors.LightTextMuted, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(act.locationName, fontSize = 12.sp, color = FifoColors.LightTextSecondary)
+                                    Text(act.locationName, style = MaterialTheme.typography.labelMedium, color = FifoColors.SlateStrong)
                                 }
-                                Text(act.distanceLabel, fontSize = 11.sp, color = FifoColors.LightTextMuted)
+                                // Issue #24: una actividad creada sin medición no tiene
+                                // distancia; mostrar "Cerca de ti" sería una promesa falsa.
+                                if (act.distanceLabel.isNotBlank()) {
+                                    Text(act.distanceLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.SlateStrong)
+                                }
                             }
 
                             // Tags de Gustos e Intereses Relacionados
@@ -422,8 +399,8 @@ fun ActivitiesScreen(
                                     act.targetTastes.take(3).forEach { taste ->
                                         val isShared = userTastes.any { it.contains(taste, ignoreCase = true) || taste.contains(it, ignoreCase = true) }
                                         Surface(
-                                            color = if (isShared) Color(0xFFEFF6FF) else Color(0xFFF9FAFB),
-                                            border = BorderStroke(1.dp, if (isShared) Color(0xFFBFDBFE) else FifoColors.LightCardBorder),
+                                            color = if (isShared) FifoColors.BlueSoftPill else FifoColors.SlateSurface,
+                                            border = BorderStroke(1.dp, if (isShared) FifoColors.HeroBlueBorder else FifoColors.LightCardBorder),
                                             shape = RoundedCornerShape(8.dp)
                                         ) {
                                             Row(
@@ -431,14 +408,14 @@ fun ActivitiesScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 if (isShared) {
-                                                    Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(11.dp))
+                                                    Icon(Icons.Default.Star, contentDescription = null, tint = FifoColors.BlueSoftText, modifier = Modifier.size(14.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                 }
                                                 Text(
                                                     text = taste,
-                                                    fontSize = 11.sp,
+                                                    style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = if (isShared) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (isShared) Color(0xFF1D4ED8) else FifoColors.LightTextSecondary
+                                                    color = if (isShared) FifoColors.BlueSoftText else FifoColors.SlateStrong
                                                 )
                                             }
                                         }
@@ -458,18 +435,18 @@ fun ActivitiesScreen(
                                     OutlinedButton(
                                         onClick = { activitiesState.toggleJoin(act.id) },
                                         shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.5.dp, Color(0xFF10B981)),
+                                        border = BorderStroke(1.5.dp, FifoColors.SuccessStrong),
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = Color(0xFFECFDF5),
-                                            contentColor = Color(0xFF047857)
+                                            containerColor = FifoColors.SuccessContainerLight,
+                                            contentColor = FifoColors.SuccessStrong
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
                                     ) {
-                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = FifoColors.SuccessStrong, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Inscrito(a)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("Inscrito(a)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                     }
 
                                     // Botón de invitar amigos (se desbloquea al estar inscrito)
@@ -487,7 +464,7 @@ fun ActivitiesScreen(
                                     ) {
                                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Invitar amigos", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Invitar amigos", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             } else {
@@ -505,7 +482,7 @@ fun ActivitiesScreen(
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Unirme al encuentro", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text("Unirme al encuentro", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -618,7 +595,7 @@ fun ActivitiesScreen(
                         ) {
                             Text(
                                 text = "Proponer un encuentro",
-                                fontSize = 20.sp,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = FifoColors.LightTextPrimary
                             )
@@ -630,12 +607,6 @@ fun ActivitiesScreen(
                             }
                         }
 
-                        Text(
-                            text = "Fifo te ayuda a armar los detalles para reunir a vecinos con tus mismos intereses.",
-                            fontSize = 12.sp,
-                            color = FifoColors.LightTextSecondary
-                        )
-
                         Spacer(modifier = Modifier.height(14.dp))
 
                         LazyColumn(
@@ -646,7 +617,7 @@ fun ActivitiesScreen(
                             item {
                                 Surface(
                                     color = Color.White,
-                                    border = BorderStroke(1.5.dp, if (isListeningToSpeech) Color(0xFFEF4444) else FifoColors.NavyPrimary.copy(alpha = 0.25f)),
+                                    border = BorderStroke(1.5.dp, if (isListeningToSpeech) FifoColors.StatusError else FifoColors.NavyPrimary.copy(alpha = 0.25f)),
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -667,16 +638,16 @@ fun ActivitiesScreen(
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
                                                     text = "Planear encuentro por voz",
-                                                    fontSize = 13.sp,
+                                                    style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = FifoColors.NavyPrimary
                                                 )
                                             }
 
                                             Surface(
-                                                color = if (isBleConnected) Color(0xFFEFF6FF) else Color(0xFFF1F5F9),
+                                                color = if (isBleConnected) FifoColors.BlueSoftPill else FifoColors.SlateSurface,
                                                 shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(1.dp, if (isBleConnected) Color(0xFFBFDBFE) else Color(0xFFE2E8F0))
+                                                border = BorderStroke(1.dp, if (isBleConnected) FifoColors.HeroBlueBorder else FifoColors.SlateBorder)
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -685,28 +656,19 @@ fun ActivitiesScreen(
                                                     Icon(
                                                         imageVector = if (isBleConnected) Icons.Default.BluetoothConnected else Icons.Default.Mic,
                                                         contentDescription = null,
-                                                        tint = if (isBleConnected) Color(0xFF1D4ED8) else FifoColors.LightTextSecondary,
+                                                        tint = if (isBleConnected) FifoColors.BlueSoftText else FifoColors.SlateStrong,
                                                         modifier = Modifier.size(12.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text(
                                                         text = if (isBleConnected) "Robot Bluetooth" else "Micrófono",
-                                                        fontSize = 10.sp,
+                                                        style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = if (isBleConnected) Color(0xFF1D4ED8) else FifoColors.LightTextSecondary
+                                                        color = if (isBleConnected) FifoColors.BlueSoftText else FifoColors.SlateStrong
                                                     )
                                                 }
                                             }
                                         }
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        Text(
-                                            text = "Habla con Fifo para que organice todos los detalles del encuentro según lo que conversen.",
-                                            fontSize = 12.sp,
-                                            color = FifoColors.LightTextSecondary,
-                                            lineHeight = 16.sp
-                                        )
 
                                         Spacer(modifier = Modifier.height(14.dp))
 
@@ -739,7 +701,7 @@ fun ActivitiesScreen(
                                             },
                                             shape = RoundedCornerShape(14.dp),
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (isListeningToSpeech) Color(0xFFDC2626) else FifoColors.NavyPrimary,
+                                                containerColor = if (isListeningToSpeech) FifoColors.ErrorStrong else FifoColors.NavyPrimary,
                                                 contentColor = Color.White
                                             ),
                                             modifier = Modifier
@@ -758,7 +720,7 @@ fun ActivitiesScreen(
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
                                                     text = if (isListeningToSpeech) "Escuchando... Toca para finalizar" else "Hablar con Fifo para planear",
-                                                    fontSize = 14.sp,
+                                                    style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
@@ -768,8 +730,8 @@ fun ActivitiesScreen(
                                         if (isListeningToSpeech || voiceTranscript.isNotBlank()) {
                                             Spacer(modifier = Modifier.height(10.dp))
                                             Surface(
-                                                color = if (isListeningToSpeech) Color(0xFFFEF2F2) else Color(0xFFF8FAFC),
-                                                border = BorderStroke(1.dp, if (isListeningToSpeech) Color(0xFFFECACA) else FifoColors.LightCardBorder),
+                                                color = if (isListeningToSpeech) FifoColors.ErrorContainerLight else FifoColors.SlateSurface,
+                                                border = BorderStroke(1.dp, if (isListeningToSpeech) FifoColors.StatusError else FifoColors.LightCardBorder),
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
@@ -778,23 +740,22 @@ fun ActivitiesScreen(
                                                         Icon(
                                                             imageVector = Icons.Default.GraphicEq,
                                                             contentDescription = null,
-                                                            tint = if (isListeningToSpeech) Color(0xFFDC2626) else FifoColors.NavyPrimary,
+                                                            tint = if (isListeningToSpeech) FifoColors.ErrorStrong else FifoColors.NavyPrimary,
                                                             modifier = Modifier.size(14.dp)
                                                         )
                                                         Spacer(modifier = Modifier.width(6.dp))
                                                         Text(
                                                             text = if (isListeningToSpeech) "Fifo te está escuchando:" else "Lo que dijiste:",
-                                                            fontSize = 11.sp,
+                                                            style = MaterialTheme.typography.labelLarge,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = if (isListeningToSpeech) Color(0xFF991B1B) else FifoColors.LightTextPrimary
+                                                            color = if (isListeningToSpeech) FifoColors.ErrorStrong else FifoColors.LightTextPrimary
                                                         )
                                                     }
                                                     Spacer(modifier = Modifier.height(4.dp))
                                                     Text(
                                                         text = if (voiceTranscript.isNotBlank()) "«$voiceTranscript»" else "Cuéntale a Fifo tu idea (ej: 'Quiero juntar a vecinos a cocinar recetas y tomar once el sábado')",
-                                                        fontSize = 12.sp,
+                                                        style = MaterialTheme.typography.bodySmall,
                                                         color = FifoColors.LightTextPrimary,
-                                                        lineHeight = 17.sp
                                                     )
                                                 }
                                             }
@@ -804,8 +765,8 @@ fun ActivitiesScreen(
                                         if (isFormFilledByVoice) {
                                             Spacer(modifier = Modifier.height(10.dp))
                                             Surface(
-                                                color = Color(0xFFECFDF5),
-                                                border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                                                color = FifoColors.SuccessContainerLight,
+                                                border = BorderStroke(1.dp, FifoColors.LightCardBorder),
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
@@ -816,15 +777,15 @@ fun ActivitiesScreen(
                                                     Icon(
                                                         imageVector = Icons.Default.CheckCircle,
                                                         contentDescription = null,
-                                                        tint = Color(0xFF059669),
+                                                        tint = FifoColors.SuccessStrong,
                                                         modifier = Modifier.size(15.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
-                                                        text = "Fifo completó los datos del encuentro abajo a partir de tu voz.",
-                                                        fontSize = 11.sp,
+                                                        text = "Fifo completó los datos del encuentro.",
+                                                        style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = Color(0xFF047857)
+                                                        color = FifoColors.SuccessStrong
                                                     )
                                                 }
                                             }
@@ -835,24 +796,24 @@ fun ActivitiesScreen(
 
                             // Campos editables del formulario
                             item {
-                                Text("Título del encuentro", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
+                                Text("Título del encuentro", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 OutlinedTextField(
                                     value = generatedTitle,
                                     onValueChange = { generatedTitle = it },
-                                    placeholder = { Text("Nombre claro y amigable", fontSize = 13.sp) },
+                                    placeholder = { Text("Nombre claro y amigable", style = MaterialTheme.typography.bodyMedium) },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
                                 )
                             }
 
                             item {
-                                Text("Descripción / De qué se tratará", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
+                                Text("Descripción", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 OutlinedTextField(
                                     value = generatedDesc,
                                     onValueChange = { generatedDesc = it },
-                                    placeholder = { Text("Comparte qué harán, si hay que llevar algo y el ambiente esperado", fontSize = 13.sp) },
+                                    placeholder = { Text("Qué harán y qué llevar", style = MaterialTheme.typography.bodyMedium) },
                                     modifier = Modifier.fillMaxWidth(),
                                     minLines = 2,
                                     shape = RoundedCornerShape(12.dp)
@@ -865,7 +826,7 @@ fun ActivitiesScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Column(modifier = Modifier.weight(1.3f)) {
-                                        Text("Lugar o punto de reunión", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
+                                        Text("Lugar de reunión", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
                                         Spacer(modifier = Modifier.height(4.dp))
                                         OutlinedTextField(
                                             value = generatedLoc,
@@ -875,7 +836,7 @@ fun ActivitiesScreen(
                                         )
                                     }
                                     Column(modifier = Modifier.weight(0.7f)) {
-                                        Text("Cupos", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
+                                        Text("Cupos", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
                                         Spacer(modifier = Modifier.height(4.dp))
                                         OutlinedTextField(
                                             value = generatedSpots,
@@ -888,7 +849,7 @@ fun ActivitiesScreen(
                             }
 
                             item {
-                                Text("Fecha y horario sugerido", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
+                                Text("Fecha y hora", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 OutlinedTextField(
                                     value = generatedDate,
@@ -901,7 +862,7 @@ fun ActivitiesScreen(
                             // Etiquetas asignadas por Fifo para atraer personas con este gusto
                             item {
                                 Surface(
-                                    color = Color(0xFFF8FAFC),
+                                    color = FifoColors.SlateSurface,
                                     border = BorderStroke(1.dp, FifoColors.LightCardBorder),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth()
@@ -911,43 +872,31 @@ fun ActivitiesScreen(
                                             Icon(Icons.Default.Psychology, contentDescription = null, tint = FifoColors.NavyPrimary, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                "Etiquetas de afinidad identificadas por Fifo:",
-                                                fontSize = 12.sp,
+                                                "Etiquetas de afinidad",
+                                                style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
                                                 color = FifoColors.NavyPrimary
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            "Fifo usará estas etiquetas para recomendar el encuentro a personas con gustos similares.",
-                                            fontSize = 11.sp,
-                                            color = FifoColors.LightTextSecondary
-                                        )
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        if (generatedTastes.isEmpty()) {
-                                            Text(
-                                                "Habla con Fifo arriba para autogenerar las etiquetas.",
-                                                fontSize = 12.sp,
-                                                color = FifoColors.LightTextMuted
-                                            )
-                                        } else {
+                                        if (generatedTastes.isNotEmpty()) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 generatedTastes.forEach { tag ->
                                                     Surface(
-                                                        color = Color(0xFFE0F2FE),
-                                                        border = BorderStroke(1.dp, Color(0xFFBAE6FD)),
+                                                        color = FifoColors.BlueSoftPill,
+                                                        border = BorderStroke(1.dp, FifoColors.HeroBlueBorder),
                                                         shape = RoundedCornerShape(8.dp)
                                                     ) {
                                                         Row(
                                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                             verticalAlignment = Alignment.CenterVertically
                                                         ) {
-                                                            Icon(Icons.Default.Tag, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(12.dp))
+                                                            Icon(Icons.Default.Tag, contentDescription = null, tint = FifoColors.BlueAccentDark, modifier = Modifier.size(12.dp))
                                                             Spacer(modifier = Modifier.width(4.dp))
-                                                            Text(tag, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0369A1))
+                                                            Text(tag, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = FifoColors.BluePrimary)
                                                         }
                                                     }
                                                 }
@@ -990,7 +939,7 @@ fun ActivitiesScreen(
                                 .fillMaxWidth()
                                 .height(50.dp)
                         ) {
-                            Text("Publicar encuentro comunitario", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Publicar encuentro", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1050,7 +999,6 @@ fun ActivitiesScreen(
                                 IconButton(onClick = { selectedActivityForInvite = null }) {
                                     Icon(Icons.Default.ArrowBack, contentDescription = "Atrás")
                                 }
-                                Text("Volver a actividades", fontSize = 14.sp, color = FifoColors.LightTextSecondary)
                             }
                             IconButton(onClick = { selectedActivityForInvite = null }) {
                                 Icon(Icons.Default.Close, contentDescription = "Cerrar")
@@ -1061,7 +1009,7 @@ fun ActivitiesScreen(
 
                         Text(
                             text = "Invita a tus amigos",
-                            fontSize = 22.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.LightTextPrimary
                         )
@@ -1075,17 +1023,22 @@ fun ActivitiesScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
-                                Text("Encuentro seleccionado", fontSize = 11.sp, color = FifoColors.NavyPrimary, fontWeight = FontWeight.Bold)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(act.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
-                                Text(act.dateLabel, fontSize = 12.sp, color = FifoColors.NavyPrimary.copy(alpha = 0.8f))
+                                Text(act.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
+                                Text(act.dateLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("${act.locationName} · ${act.distanceLabel}", fontSize = 11.sp, color = FifoColors.NavyPrimary.copy(alpha = 0.7f))
-                                    Text(if (act.spotsRemaining > 0) "Quedan ${act.spotsRemaining} cupos" else "Cupos completos", fontSize = 11.sp, color = FifoColors.NavyPrimary.copy(alpha = 0.8f))
+                                    Text(
+                                        text = if (act.distanceLabel.isNotBlank()) {
+                                            "${act.locationName} · ${act.distanceLabel}"
+                                        } else {
+                                            act.locationName
+                                        },
+                                        style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary
+                                    )
+                                    Text(if (act.spotsRemaining > 0) "Quedan ${act.spotsRemaining} cupos" else "Cupos completos", style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
                                 }
                             }
                         }
@@ -1096,8 +1049,7 @@ fun ActivitiesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Personas de tu red", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
-                            Text("Selecciona a quién enviar", fontSize = 11.sp, color = FifoColors.LightTextMuted)
+                            Text("Personas de tu red", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = FifoColors.LightTextPrimary)
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1127,16 +1079,9 @@ fun ActivitiesScreen(
                                             Spacer(modifier = Modifier.height(8.dp))
                                             Text(
                                                 text = "Aún no tienes contactos vinculados",
-                                                fontSize = 14.sp,
+                                                style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = FifoColors.NavyPrimary,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = "En la sección 'Fifo amigos' puedes conectar con personas afines.",
-                                                fontSize = 12.sp,
-                                                color = FifoColors.LightTextSecondary,
                                                 textAlign = TextAlign.Center
                                             )
                                         }
@@ -1147,7 +1092,6 @@ fun ActivitiesScreen(
                             items(liveContacts) { contact ->
                                 val fName = contact.contactName
                                 val fRole = contact.relationshipRole.ifBlank { "Contacto" }
-                                val fMemory = contact.contextualMemory ?: "Vínculo de confianza"
                                 val sources = contactSources[contact.id].orEmpty()
                                 val isChecked = fName in selectedFriendsForInvite
                                 Surface(
@@ -1176,15 +1120,14 @@ fun ActivitiesScreen(
                                                 .background(FifoColors.BlueSoftPill, CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(fName.take(1), fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
+                                            Text(fName.take(1), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
                                         }
 
                                         Spacer(modifier = Modifier.width(12.dp))
 
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(fName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = FifoColors.LightTextPrimary)
-                                            Text(fRole, fontSize = 11.sp, color = FifoColors.LightTextSecondary)
-                                            Text(fMemory, fontSize = 10.sp, color = FifoColors.LightTextMuted, maxLines = 1)
+                                            Text(fName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = FifoColors.LightTextPrimary)
+                                            Text(fRole, style = MaterialTheme.typography.labelMedium, color = FifoColors.SlateStrong)
                                             if (sources.isNotEmpty()) {
                                                 Surface(
                                                     color = FifoColors.BlueSoftPill,
@@ -1193,7 +1136,7 @@ fun ActivitiesScreen(
                                                 ) {
                                                     Text(
                                                         text = "Visto en " + sources.map(::contactSourceLabel).joinToString(" · "),
-                                                        fontSize = 9.sp,
+                                                        style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.Medium,
                                                         color = FifoColors.NavyPrimary,
                                                         maxLines = 1,
@@ -1210,7 +1153,7 @@ fun ActivitiesScreen(
                                                 }
                                                 Text(
                                                     text = "$knownLabel: $phone",
-                                                    fontSize = 10.sp,
+                                                    style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Medium,
                                                     color = FifoColors.LightTextPrimary,
                                                     modifier = Modifier.padding(top = 3.dp)
@@ -1219,8 +1162,8 @@ fun ActivitiesScreen(
 
                                             contactHints[contact.id].orEmpty().forEach { hint ->
                                                 Surface(
-                                                    color = Color(0xFFFFFBEB),
-                                                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                                                    color = FifoColors.SlateSurface,
+                                                    border = BorderStroke(1.dp, FifoColors.LightCardBorder),
                                                     shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1228,15 +1171,10 @@ fun ActivitiesScreen(
                                                 ) {
                                                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                                         Text(
-                                                            text = "Teléfono mencionado: ${hint.phoneNumber}",
-                                                            fontSize = 10.sp,
+                                                            text = "Teléfono mencionado: ${hint.phoneNumber} (sin confirmar)",
+                                                            style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.SemiBold,
-                                                            color = Color(0xFF92400E)
-                                                        )
-                                                        Text(
-                                                            text = "Sin confirmar. No se usa para llamar ni se sincroniza.",
-                                                            fontSize = 9.sp,
-                                                            color = Color(0xFF92400E).copy(alpha = 0.8f)
+                                                            color = FifoColors.SlateStrong
                                                         )
                                                         Row(
                                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1250,9 +1188,8 @@ fun ActivitiesScreen(
                                                                     }
                                                                 },
                                                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                                modifier = Modifier.height(32.dp)
                                                             ) {
-                                                                Text("Confirmar", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF047857))
+                                                                Text("Confirmar", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = FifoColors.SuccessStrong)
                                                             }
                                                             TextButton(
                                                                 onClick = {
@@ -1265,9 +1202,8 @@ fun ActivitiesScreen(
                                                                     }
                                                                 },
                                                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                                modifier = Modifier.height(32.dp)
                                                             ) {
-                                                                Text("Descartar", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = FifoColors.LightTextSecondary)
+                                                                Text("Descartar", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = FifoColors.SlateStrong)
                                                             }
                                                         }
                                                     }
@@ -1305,7 +1241,7 @@ fun ActivitiesScreen(
                         ) {
                             Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Enviar ${selectedFriendsForInvite.size} invitaciones", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Enviar ${selectedFriendsForInvite.size} invitaciones", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -1323,4 +1259,43 @@ private fun contactSourceLabel(source: ContactSource): String = when (source) {
     ContactSource.CONVERSATION -> "Conversación"
     ContactSource.CALL -> "Llamada"
     ContactSource.MANUAL -> "Manual"
+}
+
+/**
+ * Distintivo del organizador de un encuentro (issue #33).
+ *
+ * Un solo dueño del estilo: texto a 16sp ([MaterialTheme.typography.labelMedium]) y
+ * color siempre desde [FifoColors]; los tres casos de la pantalla de actividades
+ * estaban triplicados con hex literal y con un tamaño de 11 puntos.
+ */
+@Composable
+private fun OrganizerBadge(
+    label: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = contentColor
+            )
+        }
+    }
 }
