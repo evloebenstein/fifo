@@ -138,16 +138,89 @@ class ActivitySuggestionPolicyTest {
     }
 
     @Test
-    fun `el borrador conserva cupos fecha y estado de union`() {
+    fun `el borrador no inventa cupos ni distancia`() {
         val activity = draft("té")
 
         assertEquals("draft_suggested", activity.id)
-        assertEquals("Quedan 7 cupos", activity.spotsLabel)
-        assertEquals(8, activity.spotsMax)
-        assertEquals(1, activity.spotsTaken)
-        assertEquals("Próximo sábado · 16:00", activity.dateLabel)
-        assertEquals("A 500 m", activity.distanceLabel)
+        // Nadie contó asistentes ni fijó un cupo: la etiqueta va vacía y sin número.
+        assertEquals("", activity.spotsLabel)
+        assertFalse(
+            "El borrador afirma cuántos cupos quedan sin que nadie los cuente: '${activity.spotsLabel}'",
+            activity.spotsLabel.contains(Regex("\\d")),
+        )
+        // Cero aquí es "cupo no declarado", no "cupo lleno": el borrador no se lista.
+        assertEquals(0, activity.spotsMax)
+        assertEquals(0, activity.spotsTaken)
+        // Nadie midió la distancia: prometer «A 500 m» manda a una persona mayor a un
+        // encuentro que puede estar a tres cuadras o a cinco kilómetros.
+        assertEquals("", activity.distanceLabel)
+        assertFalse(
+            "El borrador afirma una distancia que nadie calculó: '${activity.distanceLabel}'",
+            activity.distanceLabel.contains(Regex("\\d")),
+        )
+        // Quien propone es quien organiza: el borrador nace con el organizador dentro.
         assertTrue(activity.isJoined)
         assertFalse(activity.title.isBlank())
+    }
+
+    @Test
+    fun `la fecha del borrador dice que nadie acordo el dia ni la hora`() {
+        val activity = draft("té")
+
+        // `dateLabel` es obligatoria en el modelo, así que el borrador no puede ir vacío:
+        // dice lo que es en lugar de inventar un día y una hora.
+        assertEquals(ActivitySuggestionPolicy.UNCONFIRMED_DATE_LABEL, activity.dateLabel)
+        assertTrue(activity.dateLabel.isNotBlank())
+        assertFalse(
+            "El borrador fija una hora que nadie eligió: '${activity.dateLabel}'",
+            activity.dateLabel.contains(Regex("\\d")),
+        )
+        assertFalse(
+            "El borrador nombra un día de la semana como si ya estuviera agendado: '${activity.dateLabel}'",
+            WEEKDAY.containsMatchIn(activity.dateLabel),
+        )
+    }
+
+    @Test
+    fun `ningun borrador de ninguna familia inventa cupos, fecha ni distancia`() {
+        val ideas = listOf(
+            "taller de pintura y dibujo",
+            "compartir recetas de pan amasado",
+            "caminata por el parque",
+            "tarde de boleros y guitarra",
+            "club de lectura sobre historias y biblioteca",
+            "hola",
+            "a".repeat(60),
+        )
+
+        val offenders = ideas.mapNotNull { idea ->
+            val activity = draft(idea)
+            val claims = buildList {
+                if (activity.spotsLabel.isNotEmpty()) add("spotsLabel='${activity.spotsLabel}'")
+                if (activity.spotsLabel.contains(Regex("\\d"))) {
+                    add("conteo de cupos en spotsLabel='${activity.spotsLabel}'")
+                }
+                if (activity.spotsMax != 0) add("spotsMax=${activity.spotsMax}")
+                if (activity.spotsTaken != 0) add("spotsTaken=${activity.spotsTaken}")
+                if (activity.distanceLabel.isNotEmpty()) {
+                    add("distanceLabel='${activity.distanceLabel}'")
+                }
+                if (activity.dateLabel != ActivitySuggestionPolicy.UNCONFIRMED_DATE_LABEL) {
+                    add("dateLabel='${activity.dateLabel}'")
+                }
+            }
+            if (claims.isEmpty()) null else "$idea -> ${claims.joinToString(", ")}"
+        }
+
+        assertEquals(
+            "Borradores que afirman algo que nadie midió ni acordó:\n" + offenders.joinToString("\n"),
+            emptyList<String>(),
+            offenders,
+        )
+    }
+
+    private companion object {
+        /** Cualquier día de la semana, con o sin tilde. */
+        val WEEKDAY = Regex("(?i)lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo")
     }
 }
