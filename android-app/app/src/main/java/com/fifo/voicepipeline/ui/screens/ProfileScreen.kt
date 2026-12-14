@@ -1302,21 +1302,9 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Biografía creada por Fifo",
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.NavyPrimary
-                                    )
-                                }
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Actualizada por IA",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = FifoColors.NavyPrimary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
@@ -1325,19 +1313,10 @@ fun ProfileScreen(
 
                             Text(
                                 text = bioText,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = FifoColors.NavyPrimary.copy(alpha = 0.90f)
                             )
 
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Text(
-                                text = "Fifo aprende de cada charla y redacta tu biografía automáticamente.",
-                                fontSize = 11.sp,
-                                color = FifoColors.LightTextSecondary,
-                                lineHeight = 15.sp
-                            )
                         }
                     }
 
@@ -1346,7 +1325,7 @@ fun ProfileScreen(
                     // ── 3. TUS GUSTOS RECONOCIDOS POR FIFO ───
                     Text(
                         text = "Gustos que Fifo recuerda de ti",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -1368,7 +1347,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = gusto,
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = FifoColors.NavyPrimary
                                     )
