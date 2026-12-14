@@ -364,10 +364,14 @@ fun ActivitiesScreen(
                             Spacer(modifier = Modifier.height(12.dp))
 
                             // Metadatos de Fecha y Lugar
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.CalendarToday, contentDescription = null, tint = FifoColors.LightTextMuted, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(act.dateLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.LightTextPrimary, fontWeight = FontWeight.Medium)
+                            // Issue #24: sin fecha acordada no hay fila. Un Text vacío
+                            // dejaría el icono del calendario colgando sobre la tarjeta.
+                            if (act.dateLabel.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.CalendarToday, contentDescription = null, tint = FifoColors.LightTextMuted, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(act.dateLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.LightTextPrimary, fontWeight = FontWeight.Medium)
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
@@ -498,7 +502,9 @@ fun ActivitiesScreen(
         var generatedTitle by remember { mutableStateOf("") }
         var generatedDesc by remember { mutableStateOf("") }
         var generatedLoc by remember { mutableStateOf("Plaza o Centro Comunitario cercano") }
-        var generatedDate by remember { mutableStateOf("Próximo sábado · 16:30") }
+        // Issue #24: el campo arranca vacío. Prellenarlo con «Próximo sábado · 16:30» era
+        // un día y una hora que nadie eligió; la etiqueta de arriba ya dice qué falta.
+        var generatedDate by remember { mutableStateOf("") }
         var generatedSpots by remember { mutableStateOf("10") }
         var generatedTastes by remember { mutableStateOf(userTastes.take(3)) }
         var isFormFilledByVoice by remember { mutableStateOf(false) }
@@ -526,7 +532,7 @@ fun ActivitiesScreen(
                         generatedDesc = suggested.description
                         generatedLoc = suggested.locationName
                         generatedDate = suggested.dateLabel
-                        generatedSpots = suggested.spotsMax.toString()
+                        if (suggested.spotsMax > 0) generatedSpots = suggested.spotsMax.toString()
                         if (suggested.targetTastes.isNotEmpty()) {
                             generatedTastes = suggested.targetTastes
                         }
@@ -542,7 +548,7 @@ fun ActivitiesScreen(
                         generatedDesc = suggested.description
                         generatedLoc = suggested.locationName
                         generatedDate = suggested.dateLabel
-                        generatedSpots = suggested.spotsMax.toString()
+                        if (suggested.spotsMax > 0) generatedSpots = suggested.spotsMax.toString()
                         if (suggested.targetTastes.isNotEmpty()) {
                             generatedTastes = suggested.targetTastes
                         }
@@ -685,7 +691,7 @@ fun ActivitiesScreen(
                                                         generatedDesc = suggested.description
                                                         generatedLoc = suggested.locationName
                                                         generatedDate = suggested.dateLabel
-                                                        generatedSpots = suggested.spotsMax.toString()
+                                                        if (suggested.spotsMax > 0) generatedSpots = suggested.spotsMax.toString()
                                                         if (suggested.targetTastes.isNotEmpty()) {
                                                             generatedTastes = suggested.targetTastes
                                                         }
@@ -1024,7 +1030,10 @@ fun ActivitiesScreen(
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(act.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = FifoColors.NavyPrimary)
-                                Text(act.dateLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
+                                // Issue #24: una actividad sin fecha no deja una línea en blanco.
+                                if (act.dateLabel.isNotBlank()) {
+                                    Text(act.dateLabel, style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
+                                }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
