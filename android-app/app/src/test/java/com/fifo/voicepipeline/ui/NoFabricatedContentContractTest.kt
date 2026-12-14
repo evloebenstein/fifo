@@ -144,8 +144,8 @@ class NoFabricatedContentContractTest {
         assertTrue(
             "El borrador vuelve a afirmar un día u hora que la persona nunca eligió: $hits. " +
                 "`dateLabel` es obligatoria en el modelo, así que el borrador dice lo que es " +
-                "(`UNCONFIRMED_DATE_LABEL`) en lugar de inventar una cita; la pantalla la muestra " +
-                "como prefill editable del campo «Fecha y hora».",
+                "(`UNCONFIRMED_DATE_LABEL`) en lugar de inventar una cita; esa etiqueta pertenece a " +
+                "la tarjeta del borrador, no al campo editable del formulario.",
             hits.isEmpty(),
         )
     }

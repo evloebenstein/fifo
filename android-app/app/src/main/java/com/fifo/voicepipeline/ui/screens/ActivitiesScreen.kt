@@ -502,8 +502,11 @@ fun ActivitiesScreen(
         var generatedTitle by remember { mutableStateOf("") }
         var generatedDesc by remember { mutableStateOf("") }
         var generatedLoc by remember { mutableStateOf("Plaza o Centro Comunitario cercano") }
-        // Issue #24: el campo arranca vacío. Prellenarlo con «Próximo sábado · 16:30» era
-        // un día y una hora que nadie eligió; la etiqueta de arriba ya dice qué falta.
+        // Issue #24: el campo arranca vacío y **nada** lo rellena. Prellenarlo con
+        // «Próximo sábado · 16:30» afirmaba un día que nadie eligió; y aun con la
+        // etiqueta honesta del borrador, escribir en el campo exigiría borrar antes
+        // una frase. La guía va en `placeholder`, que no es valor: desaparece al
+        // teclear y no se publica.
         var generatedDate by remember { mutableStateOf("") }
         var generatedSpots by remember { mutableStateOf("10") }
         var generatedTastes by remember { mutableStateOf(userTastes.take(3)) }
@@ -531,7 +534,6 @@ fun ActivitiesScreen(
                         generatedTitle = suggested.title
                         generatedDesc = suggested.description
                         generatedLoc = suggested.locationName
-                        generatedDate = suggested.dateLabel
                         if (suggested.spotsMax > 0) generatedSpots = suggested.spotsMax.toString()
                         if (suggested.targetTastes.isNotEmpty()) {
                             generatedTastes = suggested.targetTastes
@@ -547,7 +549,6 @@ fun ActivitiesScreen(
                         generatedTitle = suggested.title
                         generatedDesc = suggested.description
                         generatedLoc = suggested.locationName
-                        generatedDate = suggested.dateLabel
                         if (suggested.spotsMax > 0) generatedSpots = suggested.spotsMax.toString()
                         if (suggested.targetTastes.isNotEmpty()) {
                             generatedTastes = suggested.targetTastes
@@ -690,7 +691,6 @@ fun ActivitiesScreen(
                                                         generatedTitle = suggested.title
                                                         generatedDesc = suggested.description
                                                         generatedLoc = suggested.locationName
-                                                        generatedDate = suggested.dateLabel
                                                         if (suggested.spotsMax > 0) generatedSpots = suggested.spotsMax.toString()
                                                         if (suggested.targetTastes.isNotEmpty()) {
                                                             generatedTastes = suggested.targetTastes
@@ -860,6 +860,15 @@ fun ActivitiesScreen(
                                 OutlinedTextField(
                                     value = generatedDate,
                                     onValueChange = { generatedDate = it },
+                                    // El borrador no tiene día: la guía de formato vive
+                                    // aqui, no en el valor, para que borrar no sea un paso.
+                                    placeholder = {
+                                        Text(
+                                            "Ej: sábado 20 · 16:00",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = FifoColors.LightTextSecondary
+                                        )
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
                                 )

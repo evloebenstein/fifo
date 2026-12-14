@@ -76,16 +76,19 @@ Las tres llamadas de `ActivitiesScreen` no cambian.
   blanco;
 - el borrador mantiene `id = "draft_suggested"` y `isJoined = true`.
 
-> **Enmendado (issue #24, rama `fix/suggestion-literals).** Las demás reglas siguen
+> **Enmendado (issue #24, rama `fix/suggestion-literals`).** Las demás reglas siguen
 > vigentes. La última ya no: el borrador **no** declara 8 cupos,
 > 1 tomado, sábado 16:00 ni 500 m. Nadie contó asistentes, nadie eligió el día y
 > nadie midió la distancia, y esa persona puede vestirse y salir a un encuentro que
 > no tiene hora. Hoy `spotsLabel` y `distanceLabel` van vacíos, `spotsMax` y
 > `spotsTaken` valen 0 (= sin declarar) y `dateLabel` lleva
-> `UNCONFIRMED_DATE_LABEL` («Fecha y hora por confirmar»), que es obligatoria en el
-> modelo y llega al formulario como prefill editable. `ActivitySuggestionPolicyTest`
-> y las guardas de `NoFabricatedContentContractTest` afirman ahora la *ausencia* de
-> esos datos.
+> `UNCONFIRMED_DATE_LABEL` («Fecha y hora por confirmar») porque el modelo la exige
+> no nula: es la etiqueta de la tarjeta del borrador, **no** un valor de formulario.
+> `ActivitiesScreen` deja el campo de fecha vacío y guía con un `placeholder`
+> («Ej: sábado 20 · 16:00»), que desaparece al teclear y nunca se publica; prefillar
+> con la etiqueta honesta habría convertido «borrar» en un paso obligatorio para el
+> usuario. `ActivitySuggestionPolicyTest` y las guardas de
+> `NoFabricatedContentContractTest` afirman ahora la *ausencia* de esos datos.
 
 ---
 
