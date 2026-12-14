@@ -7,15 +7,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -26,13 +27,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.fifo.voicepipeline.ui.theme.FifoColors
 
 enum class FifoTab(val title: String, val activeIcon: ImageVector, val inactiveIcon: ImageVector) {
-    FRIENDS("fifo amigos", Icons.Filled.People, Icons.Outlined.People),
+    FRIENDS("amigos", Icons.Filled.People, Icons.Outlined.People),
     HOME("principal", Icons.Filled.Home, Icons.Outlined.Home),
-    ACTIVITIES("actividades", Icons.Filled.MusicNote, Icons.Outlined.MusicNote),
+    ACTIVITIES("actividades", Icons.Filled.Event, Icons.Outlined.Event),
     PROFILE("perfil", Icons.Filled.Person, Icons.Outlined.Person)
 }
 
@@ -52,7 +52,7 @@ fun FifoBottomNav(
     ) {
         FifoTab.values().forEach { tab ->
             val isSelected = tab == selectedTab
-            val color = if (isSelected) FifoColors.NavyPrimary else FifoColors.LightTextMuted
+            val color = if (isSelected) FifoColors.NavyPrimary else FifoColors.SlateStrong
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -90,9 +90,10 @@ fun FifoBottomNav(
 
                 Text(
                     text = tab.title,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    color = color
+                    color = color,
+                    maxLines = 1
                 )
             }
         }
