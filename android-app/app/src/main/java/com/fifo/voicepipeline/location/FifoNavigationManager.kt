@@ -102,6 +102,15 @@ class FifoNavigationManager(
     /** Callback emitted whenever the manager detects an autonomous navigation event. */
     var onAutonomousGuidance: ((NavigationNotice) -> Unit)? = null
 
+    /**
+     * Momento de entrega de la idea proactive (issue #23): se dispara solo cuando
+     * una ruta **nueva** arranca, no al restaurar la foto persistida (eso ocurre
+     * al prender el pipeline y ya tiene su propio momento de despertar). El motor
+     * solo notifica el hecho: decidir si hay algo fresco que decir le pertenece al
+     * dispatcher, dueño de la cola, igual que con `onAutonomousGuidance`.
+     */
+    var onRouteStarted: (() -> Unit)? = null
+
     // ── GPS listener state (Android-only) ─────────────────────────────────
 
     private var locationManager: LocationManager? = null
@@ -164,6 +173,7 @@ class FifoNavigationManager(
         sessionMemory.reset()
         Log.i(TAG, "Navegación activa iniciada hacia: $name ($latitude, $longitude)")
         startContinuousGps()
+        noticeDispatch { onRouteStarted?.invoke() }
     }
 
     /**
@@ -189,6 +199,7 @@ class FifoNavigationManager(
         sessionMemory.reset()
         Log.i(TAG, "Destino pendiente confirmado exitosamente: ${route.name}")
         startContinuousGps()
+        noticeDispatch { onRouteStarted?.invoke() }
         return route
     }
 

@@ -73,6 +73,28 @@ REGLAS:
 
         /** Tiempo máximo para redactar un aviso de navegación antes de usar el fallback. */
         private const val NAVIGATION_NARRATION_TIMEOUT_MS = 6_000L
+
+        /**
+         * La ideación corre en segundo plano y sin usuario esperando: admite más
+         * tiempo que un aviso, pero sigue necesitando un techo para no colgar el worker.
+         */
+        private const val IDEATION_TIMEOUT_MS = 15_000L
+
+        /**
+         * Prompt de la pasada diaria (issue #23). Pide solo datos estructurados:
+         * la redacción hablada la hace el mismo modelo aquí, pero la decisión de
+         * locutar o callar es del dispatcher, nunca de este texto.
+         */
+        private const val IDEATION_SYSTEM_PROMPT = """Eres Fifo, compañero de un adulto mayor. Estás pensando en silencio, sin que nadie te haya preguntado.
+Con la información del contexto (perfil, rutinas, recordatorios, ruta, memoria reciente), proponé hasta 3 cosas breves que valdría la pena comentarle hoy: algo útil, afectuoso o práctico relacionado con su vida real.
+REGLAS:
+- Responde ÚNICAMENTE con un arreglo JSON, sin markdown ni explicaciones: [{"text":"...","kind":"...","ref":"..."}]
+- "text": una o dos oraciones cortas en español hablado, listas para decir por voz. Trátelo de usted.
+- "kind": "reminder" si la propuesta se apoya en un recordatorio del contexto; "route" si se apoya en la ruta activa; "general" en otro caso.
+- "ref": id o título exacto del recordatorio (kind=reminder) o nombre de la ruta activa (kind=route); cadena vacía si es general.
+- Proponé solo lo que el contexto respalde. NO inventes hechos, nombres, lugares ni fechas.
+- Nada de frases genéricas ("¿cómo estás?", "que tengas buen día"): si no hay nada concreto y útil, respondé [].
+- No uses la palabra "Fifo" dentro de "text": la propuesta no debe sonar a comando."""
     }
 
     private val gson = Gson()
@@ -159,6 +181,33 @@ REGLAS:
         return cleaned
     }
 
+    /**
+     * Pasada diaria de ideación (issue #23): pide candidatos JSON con el contexto
+     * ya recortado por el runner. No toca el historial conversacional ni las
+     * herramientas: el worker que la invoca está lejos de cualquier turno.
+     * Devuelve `null` ante falta de clave, timeout o respuesta de error, para que
+     * el runner registre el fallo sin persistir nada. El techo de una sola pasada
+     * por día lo pone [com.fifo.voicepipeline.proactive.ProactiveIdeationRunner]
+     * antes de llamar aquí; lo único que este camino puede repetir es el reintento
+     * interno ante 429 (`chatWithGroq`), que es una petición rechazada y no un
+     * consumo de tokens.
+     */
+    suspend fun proposeProactiveIdeas(cappedContext: String): String? {
+        if (apiKeyProvider().isBlank()) return null
+
+        val response = withTimeoutOrNull(IDEATION_TIMEOUT_MS) {
+            chatWithGroq(
+                "CONTEXTO DE HOY:\n$cappedContext\n\nProponé las ideas ahora, solo con el arreglo JSON.",
+                skillRegistry = null,
+                systemPromptOverride = IDEATION_SYSTEM_PROMPT
+            )
+        } ?: return null
+
+        val cleaned = response.trim()
+        if (cleaned.isBlank() || cleaned.startsWith("Disculp")) return null
+        return cleaned
+    }
+
     fun recordTurn(userText: String, assistantText: String) {
         if (userText.isBlank() || assistantText.isBlank()) return
         val lastAssistant = conversationHistory.lastOrNull { it["role"] == "assistant" }
@@ -181,16 +230,21 @@ REGLAS:
         skillRegistry: FifoSkillRegistry?,
         speaker: SpeakerIdentity? = null,
         modelToUse: String = PRIMARY_MODEL,
-        retryCount: Int = 0
+        retryCount: Int = 0,
+        systemPromptOverride: String? = null
     ): String {
         val apiKey = apiKeyProvider()
-        val enrichedSystemPrompt = getEnrichedSystemPrompt(speaker)
+        // El override existe para la ideación: un trabajo de fondo no debe
+        // heredar el historial ni el prompt del turno conversacional en curso.
+        val enrichedSystemPrompt = systemPromptOverride ?: getEnrichedSystemPrompt(speaker)
 
         val messagesList = mutableListOf<Map<String, String>>()
         messagesList.add(mapOf("role" to "system", "content" to enrichedSystemPrompt))
-        // Limitar turnos previos a los últimos 2 para no rebasar el límite de ITPM 7000
-        val compactHistory = conversationHistory.takeLast(2)
-        messagesList.addAll(compactHistory)
+        if (systemPromptOverride == null) {
+            // Limitar turnos previos a los últimos 2 para no rebasar el límite de ITPM 7000
+            val compactHistory = conversationHistory.takeLast(2)
+            messagesList.addAll(compactHistory)
+        }
 
         val messagesJson = gson.toJson(messagesList)
         val toolsFragment = if (skillRegistry != null) {
@@ -231,7 +285,8 @@ REGLAS:
                         skillRegistry,
                         speaker,
                         modelToUse = modelToUse,
-                        retryCount = retryCount + 1
+                        retryCount = retryCount + 1,
+                        systemPromptOverride = systemPromptOverride
                     )
                 }
 
