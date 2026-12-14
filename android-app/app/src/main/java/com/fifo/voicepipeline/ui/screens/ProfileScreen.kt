@@ -497,7 +497,7 @@ fun ProfileScreen(
             // 3.4 Reconocimiento de voz (ADR-0048)
             Text(
                 text = "Reconocimiento de voz",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -524,15 +524,14 @@ fun ProfileScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Permitir que Fifo reconozca mi voz",
-                                fontSize = 14.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
                             Text(
                                 text = "Así puede tratarte por tu nombre y distinguir tu voz de la de un invitado.",
-                                fontSize = 12.sp,
-                                color = FifoColors.LightTextSecondary,
-                                lineHeight = 16.sp
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FifoColors.LightTextSecondary
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -550,9 +549,8 @@ fun ProfileScreen(
                     Text(
                         text = "Se guarda una huella matemática cifrada, nunca una grabación. " +
                             "Tu voz no autoriza llamadas, pagos ni datos privados: eso sigue pidiendo tu confirmación.",
-                        fontSize = 11.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 15.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.LightTextSecondary
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -570,7 +568,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Motor de voz pendiente",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFB45309)
                             )
@@ -579,9 +577,8 @@ fun ProfileScreen(
                         Text(
                             text = "Todavía no hay un modelo validado para este teléfono, así que no se " +
                                 "enrola ninguna voz ni se guarda audio. Cuando esté listo, aparecerá aquí.",
-                            fontSize = 12.sp,
-                            color = FifoColors.LightTextSecondary,
-                            lineHeight = 16.sp
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FifoColors.LightTextSecondary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
@@ -589,7 +586,7 @@ fun ProfileScreen(
                             enabled = false,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Enrolar mi voz (próximamente)", fontSize = 13.sp)
+                            Text("Enrolar mi voz (próximamente)", style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
@@ -597,7 +594,7 @@ fun ProfileScreen(
                         if (!isVoiceModelReady) Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = if (voiceProfiles.size == 1) "1 voz guardada" else "${voiceProfiles.size} voces guardadas",
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = FifoColors.LightTextPrimary
                         )
@@ -617,13 +614,13 @@ fun ProfileScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = profile.displayName,
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Medium,
                                         color = FifoColors.LightTextPrimary
                                     )
                                     Text(
                                         text = "${profile.sampleCount} muestras · huella cifrada",
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = FifoColors.LightTextSecondary
                                     )
                                 }
@@ -656,7 +653,7 @@ fun ProfileScreen(
                     if (voiceConsent && voiceProfiles.isEmpty() && isVoiceModelReady) {
                         Text(
                             text = "Aún no hay voces guardadas.",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             color = FifoColors.LightTextSecondary
                         )
                     }
@@ -665,7 +662,7 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "Listo: se borraron los datos de voz.",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF15803D)
                         )
                     }
@@ -684,12 +681,12 @@ fun ProfileScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Borrar todos mis datos de voz", fontSize = 13.sp)
+                        Text("Borrar todos mis datos de voz", style = MaterialTheme.typography.labelLarge)
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Borrar siempre está disponible, incluso si retiras el permiso.",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelMedium,
                         color = FifoColors.LightTextSecondary
                     )
                 }
