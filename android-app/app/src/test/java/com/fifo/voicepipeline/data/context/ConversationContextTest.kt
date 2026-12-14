@@ -2,7 +2,9 @@ package com.fifo.voicepipeline.data.context
 
 import com.fifo.voicepipeline.data.model.ConversationFragment
 import com.fifo.voicepipeline.data.model.CurrentLocationInfo
+import com.fifo.voicepipeline.data.model.DailyRoutine
 import com.fifo.voicepipeline.data.model.DeepContextResult
+import com.fifo.voicepipeline.data.model.RelationalContact
 import com.fifo.voicepipeline.data.model.UserProfileData
 import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.InMemoryMemoryStorageAdapter
@@ -17,10 +19,12 @@ import org.junit.Test
 import java.util.Calendar
 
 /**
- * Tabla de verdad del contexto conversacional (ADR-0049).
+ * Tabla de verdad del contexto conversacional (ADR-0049, #21).
  *
  * Cubre:
  * - la ventana de prompt (hora, ubicación, navegación y memoria compacta);
+ * - el bloque de enriquecimiento (bioAi, interestTags, rutinas y memoria de
+ *   contactos) con su presupuesto duro de palabras y su omisión de campos vacíos;
  * - la política de recuperación como guía del sistema, no como locución;
  * - la capa profunda: backend primero y respaldo local;
  * - el estado `no_evidence` cuando no hay nada que recordar.
@@ -30,6 +34,17 @@ class ConversationContextTest {
     private lateinit var identity: UserIdentityModule
     private lateinit var memory: EpisodicMemoryModule
     private lateinit var deep: InMemoryDeepContextPort
+
+    private val enrichedProfile = UserProfileData(
+        id = "usr_carmen",
+        fullName = "Carmen",
+        city = "Santiago",
+        preferredAddress = "Av. Los Aromos 123",
+        estimatedAge = 72,
+        bioAi = "Jubilada del colegio San José, viuda, criada en Ñuñoa. " +
+            "Cultiva orquídeas desde los veinte y canta en el coro de la parroquia.",
+        interestTags = listOf("boleros", "coro parroquial", "yoga suave", "naipes", "nietos")
+    )
 
     @Before
     fun setUp() {
@@ -121,6 +136,217 @@ class ConversationContextTest {
         val window = build(navigation = "RUTA ACTIVA: 4 cuadras al norte.").buildContextWindow()
 
         assertTrue(window.contains("RUTA ACTIVA: 4 cuadras al norte."))
+    }
+
+    // ── Enriquecimiento del prompt (#21) ────────────────────────────────────────
+
+    private fun seedEnrichment() {
+        identity.setUserProfile(enrichedProfile)
+        memory.addTaste("usr_carmen", "Orquídeas")
+        memory.addOrUpdateDailyRoutine(
+            "usr_carmen",
+            DailyRoutine(
+                id = "rt_paseo",
+                routineName = "Paseo por el parque de la infancia",
+                category = "exercise",
+                timeAnchor = "morning",
+                typicalTimeStr = "07:30",
+                confidenceScore = 0.92f
+            )
+        )
+        memory.addOrUpdateDailyRoutine(
+            "usr_carmen",
+            DailyRoutine(
+                id = "rt_medicina",
+                routineName = "Losartán con el desayuno",
+                category = "medication",
+                timeAnchor = "morning",
+                typicalTimeStr = "09:00",
+                confidenceScore = 0.98f
+            )
+        )
+        memory.addOrUpdateRelationalContact(
+            "usr_carmen",
+            RelationalContact(
+                id = "rc_patricia",
+                contactName = "Patricia",
+                relationshipRole = "Hija",
+                closenessScore = 0.95f,
+                contextualMemory = "Enfermera en Concepción; llama todos los domingos y la acompaña al médico."
+            )
+        )
+        memory.addOrUpdateRelationalContact(
+            "usr_carmen",
+            RelationalContact(
+                id = "rc_beto",
+                contactName = "Roberto",
+                relationshipRole = "Vecino",
+                closenessScore = 0.40f,
+                contextualMemory = "Le riega las plantas cuando viaja."
+            )
+        )
+    }
+
+    private fun enrichmentBlock(window: String): String {
+        val start = window.indexOf("PERFIL ENRIQUECIDO:")
+        assertTrue("Falta el bloque PERFIL ENRIQUECIDO", start >= 0)
+        val end = window.indexOf("=== POLÍTICA DE RECUPERACIÓN", start)
+        assertTrue("El bloque debe cerrar antes de la guía de recuperación", end > start)
+        return window.substring(start, end).trim()
+    }
+
+    private fun words(text: String): Int =
+        if (text.isBlank()) 0 else text.trim().split(Regex("\\s+")).size
+
+    @Test
+    fun `enrichment block surfaces bio, tags, routines and contact context`() {
+        seedEnrichment()
+
+        val window = build().buildContextWindow()
+        val block = enrichmentBlock(window)
+
+        assertTrue(block.contains("Jubilada del colegio San José"))
+        assertTrue(block.contains("coro parroquial"))
+        assertTrue(block.contains("07:30 Paseo por el parque"))
+        assertTrue(block.contains("Patricia"))
+        assertTrue(block.contains("Enfermera en Concepción"))
+        // El bloque entra después de la memoria compacta y antes de la guía.
+        assertTrue(
+            window.indexOf("=== CONTEXTO DEL USUARIO ===") < window.indexOf("PERFIL ENRIQUECIDO:")
+        )
+        assertTrue(
+            window.indexOf("PERFIL ENRIQUECIDO:") < window.indexOf("=== POLÍTICA DE RECUPERACIÓN")
+        )
+    }
+
+    @Test
+    fun `enrichment block skips tastes already shown by the compact window`() {
+        seedEnrichment()
+        // "Orquídeas" ya sale en "Intereses y gustos" de la ventana compacta.
+        identity.setUserProfile(enrichedProfile.copy(interestTags = listOf("Orquídeas", "naipes")))
+
+        val window = build().buildContextWindow()
+        assertTrue(window.contains("Intereses y gustos: Orquídeas"))
+
+        val tagLine = enrichmentBlock(window).lines().first { it.startsWith("ETIQUETAS:") }
+
+        assertFalse(tagLine.contains("Orquídeas"))
+        assertTrue(tagLine.contains("naipes"))
+    }
+
+    @Test
+    fun `enrichment block stays within its word budget with maximal fields`() {
+        identity.setUserProfile(
+            enrichedProfile.copy(
+                bioAi = "Carmen Gloria es profesora jubilada. ".repeat(12) + "COLA_BIO_NO_PERTENECE",
+                interestTags = (1..12).map { "gusto $it con varias palabras extra del perfil" }
+            )
+        )
+        (1..8).forEach { index ->
+            memory.addOrUpdateDailyRoutine(
+                "usr_carmen",
+                DailyRoutine(
+                    id = "rt_$index",
+                    routineName = "rutina $index con muchas palabras dentro",
+                    timeAnchor = "morning",
+                    typicalTimeStr = "0$index:00",
+                    confidenceScore = 0.5f + index / 100f
+                )
+            )
+        }
+        (1..6).forEach { index ->
+            memory.addOrUpdateRelationalContact(
+                "usr_carmen",
+                RelationalContact(
+                    id = "rc_$index",
+                    contactName = "Contacto $index",
+                    relationshipRole = "Amigo",
+                    closenessScore = 0.30f + index / 100f,
+                    contextualMemory = "recuerdo " + "muy detallado ".repeat(30) + "COLA_CONTACTO_NO_PERTENECE"
+                )
+            )
+        }
+
+        val block = enrichmentBlock(build().buildContextWindow())
+
+        assertTrue("El bloque tiene ${words(block)} palabras", words(block) <= 60)
+        assertTrue(block.contains("PERFIL ENRIQUECIDO:"))
+        // Ningún campo llega al prompt sin recortar, aunque el backend lo mande enorme.
+        assertFalse(block.contains("COLA_BIO_NO_PERTENECE"))
+        assertFalse(block.contains("extra"))
+        assertFalse(block.contains("dentro"))
+        assertFalse(block.contains("COLA_CONTACTO_NO_PERTENECE"))
+    }
+
+    @Test
+    fun `enrichment block is omitted entirely when every enrichment field is blank`() {
+        identity.setUserProfile(
+            enrichedProfile.copy(bioAi = "   ", interestTags = listOf("", "  ", "\t"))
+        )
+
+        val window = build().buildContextWindow()
+
+        assertFalse(window.contains("PERFIL ENRIQUECIDO:"))
+        assertFalse(window.contains("BIO:"))
+        assertFalse(window.contains("ETIQUETAS:"))
+        assertFalse(window.contains("RUTINAS:"))
+        assertFalse(window.contains("CONTACTOS:"))
+    }
+
+    @Test
+    fun `enrichment block omits only the labels of blank fields`() {
+        identity.setUserProfile(enrichedProfile.copy(bioAi = "", interestTags = emptyList()))
+        memory.addOrUpdateRelationalContact(
+            "usr_carmen",
+            RelationalContact(
+                id = "rc_patricia",
+                contactName = "Patricia",
+                relationshipRole = "Hija",
+                closenessScore = 0.9f,
+                contextualMemory = "Llama los domingos."
+            )
+        )
+
+        val block = enrichmentBlock(build().buildContextWindow())
+
+        assertTrue(block.contains("Patricia: Llama los domingos."))
+        assertFalse(block.contains("BIO:"))
+        assertFalse(block.contains("ETIQUETAS:"))
+        assertFalse(block.contains("RUTINAS:"))
+    }
+
+    @Test
+    fun `enrichment keeps the recovery guide and the rest of the window intact`() {
+        seedEnrichment()
+
+        val window = build(
+            gps = CurrentLocationInfo(
+                latitude = -33.45,
+                longitude = -70.66,
+                address = "Providencia",
+                city = "Santiago",
+                isGpsActive = true
+            ),
+            navigation = "RUTA ACTIVA: 4 cuadras al norte."
+        ).buildContextWindow()
+
+        assertTrue(window.contains("HORA ACTUAL: 09:05"))
+        assertTrue(window.contains("UBICACIÓN GPS ACTUAL: Providencia"))
+        assertTrue(window.contains("RUTA ACTIVA: 4 cuadras al norte."))
+        assertTrue(window.contains("orquídeas"))
+        assertTrue(window.contains("=== POLÍTICA DE RECUPERACIÓN DE MEMORIA ==="))
+        assertTrue(window.contains("recall_past_context"))
+        assertTrue(window.endsWith("nunca inventes."))
+        // El orden es el contrato: temporal → ubicación → ruta → compacto → enriquecido → guía.
+        val order = listOf(
+            "HORA ACTUAL",
+            "UBICACIÓN GPS ACTUAL",
+            "RUTA ACTIVA",
+            "=== CONTEXTO DEL USUARIO ===",
+            "PERFIL ENRIQUECIDO:",
+            "=== POLÍTICA DE RECUPERACIÓN"
+        ).map { window.indexOf(it) }
+        assertTrue("Orden inesperado: $order", order.all { it >= 0 } && order == order.sorted())
     }
 
     @Test
