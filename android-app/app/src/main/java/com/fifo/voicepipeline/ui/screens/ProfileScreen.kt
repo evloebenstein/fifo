@@ -2006,7 +2006,7 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = "Editar Perfil",
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -2017,12 +2017,12 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("Nombre y Apellido real", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Nombre y Apellido real", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
-                        placeholder = { Text("Ej. María González", color = FifoColors.LightTextMuted) },
+                        placeholder = { Text("Ej. María González", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = FifoColors.LightTextMuted) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -2031,7 +2031,7 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("Tu @ID de usuario en Fifo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Tu @ID de usuario en Fifo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = editUsername,
@@ -2039,7 +2039,7 @@ fun ProfileScreen(
                             val stripped = newVal.removePrefix("@").filter { it.isLetterOrDigit() || it == '_' }.lowercase()
                             editUsername = "@$stripped"
                         },
-                        placeholder = { Text("Ej. @maria_g", color = FifoColors.LightTextMuted) },
+                        placeholder = { Text("Ej. @maria_g", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                         leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = Color(0xFF0284C7)) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -2048,12 +2048,12 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("Fecha de nacimiento / Cumpleaños", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Fecha de nacimiento / Cumpleaños", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = editBirthDate,
                         onValueChange = { editBirthDate = it },
-                        placeholder = { Text("Ej. 14 de Mayo, 1958", color = FifoColors.LightTextMuted) },
+                        placeholder = { Text("Ej. 14 de Mayo, 1958", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -2066,7 +2066,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Edad", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                            Text("Edad", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedTextField(
                                 value = editAge,
@@ -2078,7 +2078,7 @@ fun ProfileScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Género / Identidad", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                            Text("Género / Identidad", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedTextField(
                                 value = editGender,
@@ -2092,7 +2092,7 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("Gustos e intereses", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Gustos e intereses", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(8.dp))
 
                     FlowRow(
@@ -2108,7 +2108,7 @@ fun ProfileScreen(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(gusto, fontSize = 12.sp, color = FifoColors.NavyPrimary)
+                                    Text(gusto, style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
                                         imageVector = Icons.Default.Close,
@@ -2148,15 +2148,14 @@ fun ProfileScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "¿Falta algún gusto tuyo?",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
                                     text = "Explícale a Fifo tus otros gustos durante sus charlas para que aparezcan aquí. Si uno no aparece, solo dale el detalle a él y Fifo lo pondrá en tu perfil.",
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                                 )
                             }
@@ -2194,7 +2193,7 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .height(52.dp)
                     ) {
-                        Text("Guardar cambios", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Guardar cambios", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     }
                 }
             }
