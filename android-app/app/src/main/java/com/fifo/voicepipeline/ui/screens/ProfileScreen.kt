@@ -334,7 +334,7 @@ fun ProfileScreen(
             // 2. Volumen y Sonido de Fifo
             Text(
                 text = "Sonido y Voz de Fifo",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -349,7 +349,7 @@ fun ProfileScreen(
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
                         text = "¿Qué tan fuerte quieres escuchar a Fifo?",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -377,7 +377,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = volOpt,
-                                        fontSize = 14.sp,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSel) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
@@ -392,7 +392,7 @@ fun ProfileScreen(
 
                     Text(
                         text = "Velocidad de habla de Fifo",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -420,7 +420,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = rateOpt,
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSel) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
@@ -436,7 +436,7 @@ fun ProfileScreen(
             // 3. Vista y Lectura Fácil
             Text(
                 text = "Pantalla y Lectura",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -451,7 +451,7 @@ fun ProfileScreen(
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
                         text = "Tamaño de las letras en pantalla",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -479,7 +479,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = sizeOpt,
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSel) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
