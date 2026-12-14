@@ -170,6 +170,9 @@ class ActivitySuggestionPolicyTest {
         // `dateLabel` es obligatoria en el modelo, así que el borrador no puede ir vacío:
         // dice lo que es en lugar de inventar un día y una hora.
         assertEquals(ActivitySuggestionPolicy.UNCONFIRMED_DATE_LABEL, activity.dateLabel)
+        // Se fija el texto real que ve la persona: la igualdad con la constante sola sería
+        // tautológica, alguien podría rebautizarla con «Próximo sábado» y seguiría verde.
+        assertEquals("Fecha y hora por confirmar", ActivitySuggestionPolicy.UNCONFIRMED_DATE_LABEL)
         assertTrue(activity.dateLabel.isNotBlank())
         assertFalse(
             "El borrador fija una hora que nadie eligió: '${activity.dateLabel}'",

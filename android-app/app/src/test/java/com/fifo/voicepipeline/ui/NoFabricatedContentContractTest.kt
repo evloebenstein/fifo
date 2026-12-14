@@ -132,13 +132,20 @@ class NoFabricatedContentContractTest {
         val hits = codeLines("data/modules/ActivitySuggestionPolicy.kt")
             .filter {
                 it.contains(Regex("dateLabel\\s*=\\s*\"[^\"]*\\d")) ||
-                    it.contains(Regex("dateLabel\\s*=\\s*\"[^\"]*(?i:s[aá]bado|domingo|lunes|martes|mi[eé]rcoles|jueves|viernes)"))
+                    // Ninguna cadena del borrador puede contener una hora o un día de la
+                    // semana: cubriría también que alguien rebautice la constante honesta.
+                    it.contains(Regex("\"[^\"]*\\d{1,2}:\\d{2}")) ||
+                    it.contains(
+                        Regex(
+                            "\"[^\"]*(?i)(s[aá]bado|domingo|lunes|martes|mi[eé]rcoles|jueves|viernes)",
+                        ),
+                    )
             }
         assertTrue(
             "El borrador vuelve a afirmar un día u hora que la persona nunca eligió: $hits. " +
                 "`dateLabel` es obligatoria en el modelo, así que el borrador dice lo que es " +
-                "(`UNCONFIRMED_DATE_LABEL`) en lugar de inventar «Próximo sábado · 16:00»; la " +
-                "pantalla la muestra como prefill editable del campo «Fecha y hora».",
+                "(`UNCONFIRMED_DATE_LABEL`) en lugar de inventar una cita; la pantalla la muestra " +
+                "como prefill editable del campo «Fecha y hora».",
             hits.isEmpty(),
         )
     }
