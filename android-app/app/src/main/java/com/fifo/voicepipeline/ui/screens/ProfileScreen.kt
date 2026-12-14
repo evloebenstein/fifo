@@ -2385,6 +2385,7 @@ fun ProfileScreen(
             onDismissRequest = { showVoiceDeleteDialog = false },
             title = {
                 Text(
+                    style = MaterialTheme.typography.titleLarge,
                     text = "Borrar datos de voz",
                     fontWeight = FontWeight.Bold,
                     color = FifoColors.NavyPrimary
@@ -2392,6 +2393,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
+                    style = MaterialTheme.typography.bodyMedium,
                     text = "Se borran las huellas de voz de este teléfono.\n" +
                         "Fifo dejará de reconocer esas voces y no se puede deshacer.",
                     color = FifoColors.LightTextSecondary
@@ -2412,12 +2414,12 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
                 ) {
-                    Text("Borrar", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Borrar", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { showVoiceDeleteDialog = false }) {
-                    Text("Cancelar")
+                    Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
@@ -2430,6 +2432,7 @@ fun ProfileScreen(
             onDismissRequest = { postToDelete = null },
             title = {
                 Text(
+                    style = MaterialTheme.typography.titleLarge,
                     text = "Eliminar publicación",
                     fontWeight = FontWeight.Bold,
                     color = FifoColors.NavyPrimary
@@ -2437,6 +2440,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
+                    style = MaterialTheme.typography.bodyMedium,
                     text = "Se quita de tu perfil y de Fifo Amigos.\nNo se puede recuperar.",
                     color = FifoColors.LightTextSecondary
                 )
@@ -2449,12 +2453,12 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
                 ) {
-                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Eliminar", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { postToDelete = null }) {
-                    Text("Cancelar")
+                    Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
