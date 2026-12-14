@@ -3,6 +3,7 @@ package com.fifo.voicepipeline.skills
 import android.util.Log
 import com.fifo.voicepipeline.data.session.ContinuousListeningState
 import com.fifo.voicepipeline.location.FifoNavigationManager
+import com.fifo.voicepipeline.pipeline.session.CallAction
 
 /**
  * Enrutador de Intenciones Rápidas Locales (Fast-Path Local Intent Router).
@@ -19,10 +20,20 @@ import com.fifo.voicepipeline.location.FifoNavigationManager
  *   y la proyección de escucha, inyectados, así que es puro-JVM y testeable sin
  *   Android. Sin proyección (pruebas JVM) los comandos de escucha solo devuelven
  *   el resultado y no tocan estado global (ADR-0050).
+ * - La telefonía **no** se decide acá: [callAction] es la única autoridad léxica
+ *   (`UtterancePolicy.classifyCallAction`, ADR-0042) aplicada sobre el estado real
+ *   de la llamada. Este router tuvo listas propias que contestaban sin invocación;
+ *   esa duplicación quedó borrada.
  */
 class VoiceIntentRouter(
     private val navigationManager: FifoNavigationManager,
-    private val listening: ContinuousListeningState? = null
+    private val listening: ContinuousListeningState? = null,
+    /**
+     * Decide la acción de llamada sobre la transcripción. Se inyecta porque la
+     * decisión exige saber si hay timbrado, y ese estado vive en el grafo, no aquí.
+     * Sin clasificación (pruebas JVM, o un grafo sin llamada) no se toca telefonía.
+     */
+    private val callAction: (String) -> CallAction? = { null }
 ) {
 
     companion object {
@@ -47,38 +58,15 @@ class VoiceIntentRouter(
             return null
         }
 
-        // ── 1. GESTIÓN CRÍTICA DE LLAMADAS TELEFÓNICAS (Prioridad #1 Absoluta) ────────────
-        val isCallAnswer = text in listOf("contesta", "contestar", "atiende", "atender", "acepta", "aceptar") ||
-                text.contains("contesta la llamada") || text.contains("contestar la llamada") ||
-                text.contains("atiende la llamada") || text.contains("atender la llamada") ||
-                text.contains("acepta la llamada") || text.contains("aceptar la llamada") ||
-                text.contains("sí contesta") || text.contains("si contesta") ||
-                text.contains("toma la llamada") || text.contains("tomar la llamada") ||
-                text.contains("responde la llamada") || text.contains("responder llamada") ||
-                (text.contains("responde") && (text.contains("llamada") || text.contains("fifo")))
-
-        if (isCallAnswer) {
-            return executeSkill("manage_phone_call", mapOf("action" to "answer"))
-        }
-
-        val isCallHangup = text in listOf("cuelga", "colgar", "rechaza", "rechazar", "corta", "cortar") ||
-                text.contains("corta la llamada") || text.contains("cortar la llamada") ||
-                text.contains("cuelga la llamada") || text.contains("colgar la llamada") ||
-                text.contains("detén la llamada") || text.contains("deten la llamada") ||
-                text.contains("rechaza la llamada") || text.contains("rechazar la llamada") ||
-                text.contains("no contestes") || text.contains("no contestar") ||
-                text.contains("termina la llamada") || text.contains("terminar la llamada") ||
-                text.contains("finaliza la llamada") || text.contains("cancela la llamada") ||
-                (text.contains("corta") && (text.contains("llamada") || text.contains("fifo") || text.length <= 8))
-
-        if (isCallHangup) {
-            return executeSkill("manage_phone_call", mapOf("action" to "hangup"))
-        }
-
-        if (text.contains("quién llama") || text.contains("quien llama") ||
-            text.contains("quién está llamando") || text.contains("quien esta llamando") ||
-            text.contains("quién me llama") || text.contains("quien me llama")) {
-            return executeSkill("manage_phone_call", mapOf("action" to "status"))
+        // ── 1. GESTIÓN CRÍTICA DE LLAMADAS: se delega, no se reimplementa ──────────────────
+        when (callAction(text)) {
+            CallAction.ANSWER ->
+                return executeSkill("manage_phone_call", mapOf("action" to "answer"))
+            CallAction.HANGUP ->
+                return executeSkill("manage_phone_call", mapOf("action" to "hangup"))
+            CallAction.CALLER_STATUS ->
+                return executeSkill("manage_phone_call", mapOf("action" to "status"))
+            null -> Unit
         }
 
         // ── 2. MODO ESCUCHA CONTINUA ─────────────────────────────────────────────────────

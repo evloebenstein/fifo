@@ -201,6 +201,66 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    @Test
+    fun `VoiceIntentRouter no vuelve a decidir telefonia con palabras propias`() {
+        val router = codeLines("skills/VoiceIntentRouter.kt")
+        val vocabulary = router.filter { it.contains(Regex("\"[^\"]*llamada")) }
+        assertTrue(
+            "El router volvió a decidir con su propio vocabulario de llamadas: $vocabulary. " +
+                "`UtterancePolicy.classifyCallAction` es la única autoridad (ADR-0042) y exige " +
+                "invocación; una segunda lista puede contestar o colgar sin que nadie llamara a Fifo.",
+            vocabulary.isEmpty(),
+        )
+        // La delegación es un solo sitio: tres acciones mapeadas, no tres ramas independientes.
+        val dispatch = router.filter { it.contains("manage_phone_call") }
+        assertEquals(
+            "Se multiplicó el despacho de telefonía en el router (${dispatch.size}): $dispatch",
+            3,
+            dispatch.size,
+        )
+
+        // El bloque de despacho no puede contener ninguna prueba sobre el texto: si aparece
+        // una, volvió a haber una segunda autoridad aunque use el nombre de la inyectada.
+        val start = router.indexOfFirst { it.contains("callAction(text)") }
+        assertTrue("El router dejó de consultar la clasificación inyectada en `callAction(text)`.", start >= 0)
+        var depth = 0
+        val block = ArrayList<String>()
+        for (line in router.drop(start)) {
+            block += line
+            depth += line.count { it == '{' } - line.count { it == '}' }
+            if (block.size > 1 && depth <= 0) break
+        }
+        val lexical = block.filter { it.contains("text.contains(") || it.contains("text in ") }
+        assertTrue(
+            "El despacho de llamadas volvió a matcher palabras: $lexical. La decisión entra " +
+                "ya clasificada; acá solo se mapea `CallAction` a argumentos.",
+            lexical.isEmpty(),
+        )
+        // Y los tres despachos son los del bloque: una regla léxica en otra rama no puede
+        // llegar a `manage_phone_call` aunque conserve el mismo nombre de skill.
+        assertTrue(
+            "Hay despacho de telefonía fuera del bloque delegado: ${(dispatch - block.toSet())}. " +
+                "Eso es una segunda autoridad otra vez.",
+            block.containsAll(dispatch),
+        )
+
+        // El grafo tiene que cablear la autoridad; si se cae el argumento, el parámetro por
+        // defecto (`{ null }`) desactiva el fast-path de llamadas en silencio, sin prueba roja.
+        val registry = codeLines("skills/FifoSkillRegistry.kt")
+        val wiring = registry.filter { it.contains("callAction =") }
+        assertEquals(
+            "El router se construye sin delegar la clasificación de llamadas (${wiring.size}): $wiring",
+            1,
+            wiring.size,
+        )
+        assertTrue(
+            "El registro ya no pasa el estado de llamada real a `classifyCallAction`: sin " +
+                "`isRinging` desde el grafo, contestar durante el timbrado se confunde con " +
+                "colgar una llamada activa.",
+            registry.any { it.contains("isRinging") && it.contains("graph.telephony") },
+        )
+    }
+
     // ── 2. comportamiento ──────────────────────────────────────────────
 
     @Test
