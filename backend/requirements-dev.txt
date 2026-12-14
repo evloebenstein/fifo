@@ -5,4 +5,4 @@ pytest==9.0.3
 # `starlette.testclient.TestClient` la importa; sin ella, la prueba end-to-end
 # de CORS en `test_auth_guards.py` revienta en el import y el suite entero queda
 # inhabitable en un entorno limpio (medido en python:3.12-slim, 2026-12-14).
-# httpx==0.28.1  # SONDA ROJA: se restaura en el commit siguiente
+httpx==0.28.1
