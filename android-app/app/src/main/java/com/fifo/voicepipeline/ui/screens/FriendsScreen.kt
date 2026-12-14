@@ -899,9 +899,6 @@ fun FriendsScreen(
                 val toastMsg = if (!isFriendConnected) "¡Conectado con ${profile.name}!" else "Has dejado de conectar con ${profile.name}"
                 Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
             },
-            onSendGreeting = {
-                Toast.makeText(context, "Fifo le envió tu saludo a ${profile.name}", Toast.LENGTH_SHORT).show()
-            },
             onDismiss = { selectedProfileForView = null }
         )
     }
@@ -942,7 +939,6 @@ fun FriendProfileDetailDialog(
     profile: FriendProfile,
     isConnected: Boolean,
     onToggleConnect: () -> Unit,
-    onSendGreeting: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(
@@ -1250,20 +1246,10 @@ fun FriendProfileDetailDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onSendGreeting,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color(0xFF0284C7)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF0284C7)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                    ) {
-                        Icon(Icons.Default.WavingHand, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Saludar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
+                    // Issue #24: el botón "Saludar" se quita. No había ningún envío detrás:
+                    // ni persistencia, ni costura en el backend, ni registro en la agenda
+                    // de llamadas. `suggestedGreeting` es un texto que el backend manda para
+                    // identificar al llamante entrante, no una entrega de salidos.
                     Button(
                         onClick = onToggleConnect,
                         shape = RoundedCornerShape(14.dp),
