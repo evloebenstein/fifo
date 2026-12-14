@@ -1545,14 +1545,9 @@ fun ProfileScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Crear nueva publicación",
-                                        fontSize = 15.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.NavyPrimary
-                                    )
-                                    Text(
-                                        text = "Comparte un momento o anécdota con tus amigos.",
-                                        fontSize = 12.sp,
-                                        color = FifoColors.NavyPrimary.copy(alpha = 0.8f)
                                     )
                                 }
                             }
@@ -1578,7 +1573,7 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = "Aún no tienes publicaciones en tu perfil",
-                                        fontSize = 15.sp,
+                                        style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.LightTextPrimary,
                                         textAlign = TextAlign.Center
@@ -1586,7 +1581,7 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = "Toca el botón 'Crear nueva publicación' para compartir algo lindo con tus amigos.",
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = FifoColors.LightTextSecondary,
                                         textAlign = TextAlign.Center
                                     )
@@ -1619,7 +1614,7 @@ fun ProfileScreen(
                                                 ) {
                                                     Text(
                                                         text = post.author.take(1).uppercase(),
-                                                        fontSize = 16.sp,
+                                                        style = MaterialTheme.typography.titleSmall,
                                                         fontWeight = FontWeight.Bold,
                                                         color = FifoColors.NavyPrimary
                                                     )
@@ -1628,21 +1623,21 @@ fun ProfileScreen(
                                                 Column {
                                                     Text(
                                                         text = "${post.author}, ${post.age} años",
-                                                        fontSize = 14.sp,
+                                                        style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                                         Text(
                                                             text = post.category,
-                                                            fontSize = 11.sp,
+                                                            style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = FifoColors.BlueAccentDark
                                                         )
                                                         Text(
                                                             text = " · ${post.timeAgo}",
-                                                            fontSize = 11.sp,
-                                                            color = FifoColors.LightTextMuted
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = FifoColors.LightTextSecondary
                                                         )
                                                     }
                                                 }
@@ -1667,8 +1662,7 @@ fun ProfileScreen(
                                         // Contenido del post
                                         Text(
                                             text = post.content,
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp,
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = FifoColors.LightTextPrimary
                                         )
 
@@ -1704,7 +1698,7 @@ fun ProfileScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
                                                         text = "${post.likes}",
-                                                        fontSize = 13.sp,
+                                                        style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
@@ -1724,25 +1718,13 @@ fun ProfileScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
                                                         text = "${post.commentsCount}",
-                                                        fontSize = 13.sp,
+                                                        style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
                                                 }
                                             }
 
-                                            Surface(
-                                                color = Color(0xFFF1F5F9),
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Visible en Fifo Amigos",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = FifoColors.LightTextSecondary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
                                         }
                                     }
                                 }
