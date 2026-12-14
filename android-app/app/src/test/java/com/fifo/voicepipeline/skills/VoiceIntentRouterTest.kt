@@ -4,6 +4,7 @@ import com.google.gson.JsonParser
 import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.InMemoryLocationAdapter
 import com.fifo.voicepipeline.location.NearbyPlaceMatch
+import com.fifo.voicepipeline.pipeline.session.CallAction
 import com.fifo.voicepipeline.ui.model.CurrentLocationInfo
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -127,9 +128,10 @@ class VoiceIntentRouterTest {
     }
 
     @Test
-    fun testTelephonyAnswerAndHangupExecuteLocally() = runBlocking {
+    fun testTelephonyFollowsInjectedClassificationOnly() = runBlocking {
         var executedSkill: String? = null
         var executedArgs: Map<String, Any?>? = null
+        val seen = mutableListOf<String>()
 
         val executor: suspend (String, Map<String, Any?>) -> SkillResult = { name, args ->
             executedSkill = name
@@ -137,17 +139,52 @@ class VoiceIntentRouterTest {
             SkillResult(success = true, spokenFeedback = "Acción ejecutada")
         }
 
-        // Probar colgar
-        val hangupResult = router.routeFastIntent("corta la llamada", executor)
-        assertNotNull("Debe resolver colgar llamada en local", hangupResult)
+        // La decisión la toma un doble: el router solo traduce CallAction a argumentos.
+        var decision: CallAction? = CallAction.HANGUP
+        val decidingRouter = VoiceIntentRouter(navigationManager, callAction = { text ->
+            seen += text
+            decision
+        })
+
+        decidingRouter.routeFastIntent("Fifo, corta la llamada", executor)
         assertEquals("manage_phone_call", executedSkill)
         assertEquals("hangup", executedArgs?.get("action"))
 
-        // Probar contestar
-        val answerResult = router.routeFastIntent("contesta la llamada", executor)
-        assertNotNull("Debe resolver contestar llamada en local", answerResult)
-        assertEquals("manage_phone_call", executedSkill)
+        decision = CallAction.ANSWER
+        executedSkill = null
+        decidingRouter.routeFastIntent("Fifo, contesta", executor)
         assertEquals("answer", executedArgs?.get("action"))
+
+        decision = CallAction.CALLER_STATUS
+        executedSkill = null
+        decidingRouter.routeFastIntent("Fifo, quién llama", executor)
+        assertEquals("status", executedArgs?.get("action"))
+
+        // El router entrega la transcripción normalizada, no una reescrita por rama.
+        assertEquals(listOf("fifo, corta la llamada", "fifo, contesta", "fifo, quién llama"), seen)
+    }
+
+    @Test
+    fun testRouterWithoutCallClassificationNeverTouchesTelephony() = runBlocking {
+        var executed = false
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            executed = true
+            SkillResult(success = true)
+        }
+
+        // Sin clasificación (pruebas JVM, o grafo sin llamada) ninguna frase de llamada
+        // ejecuta nada: antes de delegar, el router tenía listas propias que sí lo hacían.
+        for (phrase in listOf(
+            "contesta la llamada",
+            "corta",
+            "cuelga",
+            "quién llama",
+            "no contestes"
+        )) {
+            val result = router.routeFastIntent(phrase, executor)
+            assertNull("«$phrase» no debe resolver una acción de llamada sin clasificador", result)
+        }
+        assertFalse("Se ejecutó una skill fuera de la clasificación inyectada", executed)
     }
 
     @Test

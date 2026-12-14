@@ -10,6 +10,7 @@ import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.LocationAdapter
 import com.fifo.voicepipeline.location.NavigationSessionStore
 import com.fifo.voicepipeline.location.SharedPreferencesNavigationSessionStore
+import com.fifo.voicepipeline.pipeline.session.UtterancePolicy
 
 /**
  * Registro y despachador central de Skills de Fifo.
@@ -47,7 +48,18 @@ class FifoSkillRegistry(
         },
         sessionStore = sessionStore
     ),
-    private val intentRouter: VoiceIntentRouter = VoiceIntentRouter(navigationManager, graph.listening),
+    private val intentRouter: VoiceIntentRouter = VoiceIntentRouter(
+        navigationManager,
+        graph.listening,
+        // La única autoridad de telefonía (ADR-0042), con el estado de llamada real:
+        // el router ya no decide con sus propias listas de palabras.
+        callAction = { text ->
+            UtterancePolicy.classifyCallAction(
+                text,
+                isRinging = graph.telephony.incomingCall.value?.isRinging == true
+            )
+        }
+    ),
     /**
      * Contexto conversacional compartido (ADR-0049). Si es `null`, la skill de
      * memoria usa el del grafo; las pruebas pueden inyectar un doble.

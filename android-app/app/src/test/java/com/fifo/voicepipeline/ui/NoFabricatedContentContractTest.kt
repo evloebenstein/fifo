@@ -121,6 +121,27 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    @Test
+    fun `VoiceIntentRouter no vuelve a decidir telefonia con palabras propias`() {
+        val router = codeLines("skills/VoiceIntentRouter.kt")
+        val vocabulary = router.filter {
+            it.contains(Regex("\"[^\"]*llamada")) || it.contains(Regex("contains\\(\"fifo\"\\)"))
+        }
+        assertTrue(
+            "El router volvió a decidir con su propio vocabulario de llamadas: $vocabulary. " +
+                "`UtterancePolicy.classifyCallAction` es la única autoridad (ADR-0042) y exige " +
+                "invocación; una segunda lista puede contestar o colgar sin que nadie llamara a Fifo.",
+            vocabulary.isEmpty(),
+        )
+        // La delegación es un solo sitio: tres acciones mapeadas, no tres ramas independientes.
+        val dispatch = router.filter { it.contains("manage_phone_call") }
+        assertEquals(
+            "Se multiplicó el despacho de telefonía en el router (${dispatch.size}): $dispatch",
+            3,
+            dispatch.size,
+        )
+    }
+
     // ── 2. comportamiento ──────────────────────────────────────────────
 
     @Test
