@@ -9,8 +9,8 @@ import java.io.File
 /**
  * Prueba de contrato de legibilidad del texto (issue #33).
  *
- * Reglas que fija sobre las pantallas propias de Fifo (actividades, onboarding y
- * barra de navegación inferior):
+ * Reglas que fija sobre las pantallas propias de Fifo (actividades, onboarding,
+ * perfil y barra de navegación inferior):
  * - ningún `Text` fija su tamaño con `fontSize = …sp` ni con `lineHeight = …sp`:
  *   el tamaño y el interlineado vienen de `MaterialTheme.typography`;
  * - ningún `Text` se queda sin `style` explícito (sin estilo, Compose hereda 14sp,
@@ -30,6 +30,7 @@ class UiLegibilityContractTest {
     private val screenSources = listOf(
         "ui/screens/ActivitiesScreen.kt",
         "ui/screens/OnboardingScreen.kt",
+        "ui/screens/ProfileScreen.kt",
         "ui/components/FifoBottomNav.kt",
     )
 
