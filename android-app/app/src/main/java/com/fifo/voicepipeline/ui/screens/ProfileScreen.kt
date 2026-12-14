@@ -2234,7 +2234,7 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = "Nueva publicación",
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -2246,19 +2246,11 @@ fun ProfileScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Comparte tus vivencias e historias favoritas con tus amigos en Fifo Amigos.",
-                        fontSize = 12.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 16.sp
-                    )
-
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
                         text = "Elige un tema o categoría",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -2278,7 +2270,7 @@ fun ProfileScreen(
                             ) {
                                 Text(
                                     text = cat,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSel) Color.White else FifoColors.NavyPrimary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -2291,7 +2283,7 @@ fun ProfileScreen(
 
                     Text(
                         text = "¿Qué te gustaría compartir hoy?",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -2302,8 +2294,8 @@ fun ProfileScreen(
                         placeholder = {
                             Text(
                                 "Ej: Hoy terminé de leer una novela hermosa y salí a caminar por el parque con una tarde soleada...",
-                                fontSize = 13.sp,
-                                color = FifoColors.LightTextMuted
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FifoColors.SlateStrong
                             )
                         },
                         shape = RoundedCornerShape(16.dp),
@@ -2332,7 +2324,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Aparecerá en tu perfil y también en el muro de Fifo Amigos.",
-                                fontSize = 11.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = FifoColors.NavyPrimary
                             )
                         }
@@ -2351,7 +2343,7 @@ fun ProfileScreen(
                                 .weight(1f)
                                 .height(48.dp)
                         ) {
-                            Text("Cancelar", fontSize = 14.sp)
+                            Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                         }
 
                         Button(
@@ -2379,7 +2371,7 @@ fun ProfileScreen(
                                 .weight(1f)
                                 .height(48.dp)
                         ) {
-                            Text("Publicar", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Publicar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
