@@ -169,7 +169,7 @@ class VoiceIntentRouterTest {
         var executed = false
         val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
             executed = true
-            SkillResult(success = true)
+            SkillResult(success = true, spokenFeedback = "ok")
         }
 
         // Sin clasificación (pruebas JVM, o grafo sin llamada) ninguna frase de llamada
