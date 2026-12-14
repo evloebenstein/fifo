@@ -74,8 +74,18 @@ Las tres llamadas de `ActivitiesScreen` no cambian.
 - una idea de más de 20 caracteres se cita en la descripción;
 - el organizador conserva id y nombre, y cae a “Vecino” si el nombre está en
   blanco;
-- el borrador mantiene `id = "draft_suggested"`, 8 cupos, 1 tomado, sábado
-  16:00, 500 m y `isJoined = true`.
+- el borrador mantiene `id = "draft_suggested"` y `isJoined = true`.
+
+> **Enmendado (issue #24, rama `fix/suggestion-literals).** Las demás reglas siguen
+> vigentes. La última ya no: el borrador **no** declara 8 cupos,
+> 1 tomado, sábado 16:00 ni 500 m. Nadie contó asistentes, nadie eligió el día y
+> nadie midió la distancia, y esa persona puede vestirse y salir a un encuentro que
+> no tiene hora. Hoy `spotsLabel` y `distanceLabel` van vacíos, `spotsMax` y
+> `spotsTaken` valen 0 (= sin declarar) y `dateLabel` lleva
+> `UNCONFIRMED_DATE_LABEL` («Fecha y hora por confirmar»), que es obligatoria en el
+> modelo y llega al formulario como prefill editable. `ActivitySuggestionPolicyTest`
+> y las guardas de `NoFabricatedContentContractTest` afirman ahora la *ausencia* de
+> esos datos.
 
 ---
 
@@ -118,8 +128,10 @@ Las tres llamadas de `ActivitiesScreen` no cambian.
 - La coincidencia sigue siendo por subcadena: la rama de lectura incluye
   `"le"`, que también aparece en palabras como “colegio”. Se preserva el
   comportamiento actual; corregirlo es un cambio de producto aparte.
-- Los textos, cupos y fecha del borrador siguen fijos; la política no consulta
-  disponibilidad real.
+- ~~Los textos, cupos y fecha del borrador siguen fijos; la política no consulta
+  disponibilidad real.~~ Tras la enmienda del issue #24 la política sigue sin
+  consultar disponibilidad real, pero ya no la finge: lo que no se midió se deja
+  vacío y el formulario lo pide.
 
 ---
 
