@@ -1194,14 +1194,14 @@ fun ProfileScreen(
                     // Nombre y datos demográficos estilo Instagram (Nombre real en negrita + @ID)
                     Text(
                         text = name,
-                        fontSize = 20.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "@${username.removePrefix("@")}",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF0284C7)
                     )
@@ -1218,7 +1218,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = "$age años",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1231,7 +1231,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = gender,
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1244,7 +1244,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = location,
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1270,14 +1270,9 @@ fun ProfileScreen(
                             Column {
                                 Text(
                                     text = "Cumpleaños: $birthDate",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = FifoColors.LightTextPrimary
-                                )
-                                Text(
-                                    text = "Fifo te saludará y recordará tus anécdotas en tu día especial",
-                                    fontSize = 11.sp,
-                                    color = FifoColors.LightTextSecondary
                                 )
                             }
                         }
