@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 jobs:
-  ci-green:
-    name: CI green
+  android:
+    name: Android compile, unit tests, assemble
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -27,3 +27,41 @@ jobs:
       - name: Compile, test and assemble debug
         working-directory: android-app
         run: ./gradlew compileDebugKotlin testDebugUnitTest assembleDebug
+
+  backend:
+    name: Backend pytest suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python 3.12 (paridad con backend/api/Dockerfile)
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/api/requirements.txt
+            backend/requirements-dev.txt
+      - name: Instalar dependencias fijadas
+        run: python -m pip install -r backend/api/requirements.txt -r backend/requirements-dev.txt
+      - name: Suite del backend
+        run: python -m pytest backend/tests -q
+
+  ci-green:
+    name: CI green
+    needs: [android, backend]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cierra la puerta si algo no termino en success
+        env:
+          ANDROID_RESULT: ${{ needs.android.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+        run: |
+          echo "android=$ANDROID_RESULT backend=$BACKEND_RESULT"
+          if [ "$ANDROID_RESULT" != "success" ] || [ "$BACKEND_RESULT" != "success" ]; then
+            echo "::error::CI green: un job requerido no es success (cancelado, fallado o omitido cuenta como no success)"
+            exit 1
+          fi
