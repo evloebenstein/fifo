@@ -132,19 +132,44 @@ internal class BackendMemoryAdapter(private val http: BackendHttp) {
                 http.client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val bodyStr = resp.body?.string() ?: return@withContext null
-                    val obj = JSONObject(bodyStr)
-                    val excArr = obj.optJSONArray("relevantExcerpts") ?: JSONArray()
-                    val entArr = obj.optJSONArray("foundEntities") ?: JSONArray()
-                    DeepContextResult(
-                        relevantExcerpts = (0 until excArr.length()).map { excArr.getString(it) },
-                        foundEntities = (0 until entArr.length()).map { entArr.getString(it) },
-                        synthesizedContext = obj.optString("synthesizedContext", ""),
-                        conversationsSearched = obj.optInt("conversationsSearched", 0)
-                    )
+                    parseRecallPayload(JSONObject(bodyStr))
                 }
             } catch (e: Exception) {
                 Log.d(FIFO_BACKEND_TAG, "Fallback local en recall_past_context: ${e.message}")
                 null
             }
         }
+
+    internal companion object {
+        /**
+         * Mapea la respuesta de `/recall-context` sin tocar red.
+         *
+         * El contrato nuevo de #22 (`context_status`, `synthesis_engine`,
+         * `correlations`, `information_gaps`, `truncated`) entra entero: antes se
+         * leían solo las cuatro claves legacy y el veredicto del servidor se
+         * perdía, lo que permitía presentar la ruta degradada como un hallazgo.
+         * Un backend viejo deja `contextStatus` vacío, que el skill trata como
+         * "sin clasificar" en lugar de asumir que hubo evidencia.
+         */
+        internal fun parseRecallPayload(obj: JSONObject): DeepContextResult {
+            val excArr = obj.optJSONArray("relevantExcerpts") ?: JSONArray()
+            val entArr = obj.optJSONArray("foundEntities") ?: JSONArray()
+            return DeepContextResult(
+                relevantExcerpts = (0 until excArr.length()).map { excArr.getString(it) },
+                foundEntities = (0 until entArr.length()).map { entArr.getString(it) },
+                synthesizedContext = obj.optString("synthesizedContext", ""),
+                conversationsSearched = obj.optInt("conversationsSearched", 0),
+                contextStatus = obj.optString("context_status", ""),
+                synthesisEngine = obj.optString("synthesis_engine", ""),
+                correlations = obj.optJSONArray("correlations").toStringList(),
+                informationGaps = obj.optJSONArray("information_gaps").toStringList(),
+                truncated = obj.optBoolean("truncated", false)
+            )
+        }
+
+        private fun JSONArray?.toStringList(): List<String> {
+            if (this == null) return emptyList()
+            return (0 until length()).map { optString(it, "") }.filter { it.isNotBlank() }
+        }
+    }
 }
