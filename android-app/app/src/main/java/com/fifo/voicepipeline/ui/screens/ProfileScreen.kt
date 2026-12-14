@@ -888,7 +888,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Ajustes avanzados para familiares / técnicos",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
@@ -904,14 +904,14 @@ fun ProfileScreen(
                         Column(modifier = Modifier.padding(top = 16.dp)) {
                             Text(
                                 text = "Cerebro de Inteligencia Artificial (Groq LPU)",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Motor gratuito y ultrarrápido (Qwen 27B) y transcripción Whisper.",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = FifoColors.LightTextSecondary
                             )
                             Spacer(modifier = Modifier.height(10.dp))
@@ -923,7 +923,7 @@ fun ProfileScreen(
                                     keySavedSuccess = false
                                     testResultText = null
                                 },
-                                placeholder = { Text("gsk_...", fontSize = 12.sp) },
+                                placeholder = { Text("gsk_...", style = MaterialTheme.typography.bodyMedium) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -933,7 +933,7 @@ fun ProfileScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = FifoColors.StatusListening, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Clave guardada con éxito", fontSize = 12.sp, color = FifoColors.StatusListening, fontWeight = FontWeight.Bold)
+                                    Text("Clave guardada con éxito", style = MaterialTheme.typography.labelLarge, color = FifoColors.StatusListening, fontWeight = FontWeight.Bold)
                                 }
                             }
 
@@ -941,7 +941,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = testResultText!!,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = if (testResultSuccess) FifoColors.StatusListening else Color(0xFFEF4444),
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -974,7 +974,7 @@ fun ProfileScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(if (isTestingKey) "Probando..." else "Probar Groq", fontSize = 12.sp)
+                                    Text(if (isTestingKey) "Probando..." else "Probar Groq", style = MaterialTheme.typography.labelLarge)
                                 }
 
                                 Button(
@@ -986,7 +986,7 @@ fun ProfileScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = FifoColors.NavyPrimary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Guardar", fontSize = 12.sp)
+                                    Text("Guardar", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -1011,7 +1011,7 @@ fun ProfileScreen(
                 ) {
                     Icon(Icons.Default.ExitToApp, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cerrar sesión", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
+                    Text("Cerrar sesión", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
                 }
             }
 
