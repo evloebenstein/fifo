@@ -231,14 +231,9 @@ fun ProfileScreen(
                 Column {
                     Text(
                         text = "Configuración fácil",
-                        fontSize = 22.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
-                    )
-                    Text(
-                        text = "Ajusta Fifo para que te sientas muy a gusto.",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary
                     )
                 }
             }
@@ -260,14 +255,14 @@ fun ProfileScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isBleConnected) "Tu robot Fifo está conectado" else "Tu robot Fifo está en reposo",
-                            fontSize = 16.sp,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isBleConnected) "Listo para escucharte y conversar." else "Enciende tu robot y conéctalo para hablar.",
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -287,7 +282,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isBleConnected) "Robot Conectado" else "Conectar Robot",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -314,14 +309,14 @@ fun ProfileScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Asistente de configuración de Fifo",
-                            fontSize = 14.sp,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "Preguntas sobre cumpleaños, identidad y primeros gustos.",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             color = FifoColors.LightTextSecondary
                         )
                     }
