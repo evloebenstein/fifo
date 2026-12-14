@@ -1937,7 +1937,7 @@ def ensure_schema_migrations():
         # la MISMA constante de un solo literal (_ROUTINE_OBSERVATIONS_DDL) que
         # documenta backend/init/01_schema.sql: issue #22 dejó KNOWLEDGE_EDGES
         # declarado dos veces y ese duplicado es justo lo que hay que evitar aquí.
-        cursor.execute("CREATE TABLE IF NOT EXISTS routine_observations (id VARCHAR(64) NOT NULL PRIMARY KEY) ENGINE=InnoDB")
+        cursor.execute(_ROUTINE_OBSERVATIONS_DDL)
 
         # Issue #25: `routine_anomalies` debe guardar la expectativa rota para ser
         # refutable. Con solo `anomaly_description` (prosa) no se puede distinguir
