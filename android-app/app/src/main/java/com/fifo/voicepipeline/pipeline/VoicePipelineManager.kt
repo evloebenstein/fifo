@@ -10,6 +10,10 @@ import com.fifo.voicepipeline.network.BleVoiceClient
 import com.fifo.voicepipeline.network.CloudApiClient
 import com.fifo.voicepipeline.network.FifoButtonEvent
 import com.fifo.voicepipeline.pipeline.session.*
+import com.fifo.voicepipeline.proactive.ProactiveIdeaDispatcher
+import com.fifo.voicepipeline.proactive.ProactiveIdeationPolicy
+import com.fifo.voicepipeline.proactive.ProactiveIdeationSettings
+import com.fifo.voicepipeline.proactive.ProactiveMoment
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -189,6 +193,32 @@ class VoicePipelineManager(
         log = { message -> Log.i(TAG, message) }
     )
 
+    /**
+     * Entrega proactive de la idea del día (issue #23). Mismas costuras que los
+     * avisos de navegación: espera el turno libre sin plazo y habla por
+     * `speakNavigation`, así que no abre un segundo camino de TTS ni pisa un
+     * turno. La idea la genera el worker de fondo; aquí solo se decide si sigue
+     * siendo fresca y cierta en el momento de hablar.
+     */
+    private val proactiveIdeas = ProactiveIdeaDispatcher(
+        scope = scope,
+        awaitIdle = ::awaitIdleForAutonomousSpeech,
+        store = ProactiveIdeationSettings.store(context),
+        isFresh = { candidate ->
+            ProactiveIdeationPolicy.isCandidateFresh(
+                candidate,
+                appGraph.memory.reminders.value,
+                skillRegistry.navigationManager.activeRoute?.name
+            )
+        },
+        isSilenced = { skillRegistry.navigationManager.sessionMemory.isPaused() },
+        speak = ::speakNavigation,
+        log = { message -> Log.i(TAG, message) }
+    )
+
+    /** Coleccionador del flanco de despertar; único observador #23 (sin segunda regla de wake). */
+    private var proactiveWakeJob: Job? = null
+
     // ── Módulo profundo de Sesión de Voz (VoiceSession) ──────
     // Solo existe cuando el camino nuevo está activo. No se crea de forma perezosa
     // para que el modo legacy nunca construya una segunda sesión.
@@ -208,6 +238,20 @@ class VoicePipelineManager(
         // Una ruta guardada sobrevive al cierre de la app: al volver a arrancar,
         // Fifo retoma el destino, los encargos y la pausa (ADR-0041).
         skillRegistry.navigationManager.restorePersistedSession()
+
+        // Flanco ascendente del despertar (issue #23). Se observa el StateFlow del
+        // facade, no al orquestador: el legacy escribe `_isAwake` directo y la
+        // sesión nueva la espeja, así ambos caminos llegan por la misma regla y
+        // nadie agrega un segundo criterio de wake en ningún lado.
+        if (proactiveWakeJob == null) {
+            proactiveWakeJob = scope.launch {
+                var wasAwake = _isAwake.value
+                _isAwake.collect { awake ->
+                    if (awake && !wasAwake) proactiveIdeas.offer(ProactiveMoment.WAKE)
+                    wasAwake = awake
+                }
+            }
+        }
 
         val effectiveOpenAiKey = if (openAiApiKey.isNotBlank()) openAiApiKey else if (groqApiKey.startsWith("gsk_")) groqApiKey else ""
         cloudClient = CloudApiClient(
@@ -456,6 +500,9 @@ class VoicePipelineManager(
         skillRegistry.navigationManager.onAutonomousGuidance = { notice ->
             handleNavigationNotice(notice)
         }
+        skillRegistry.navigationManager.onRouteStarted = {
+            proactiveIdeas.offer(ProactiveMoment.ROUTE_START)
+        }
 
         // Iniciar escaneo y conexión BLE con el ESP32-S3
         connectBle()
@@ -497,6 +544,9 @@ class VoicePipelineManager(
         // La navegación autónoma sigue hablando por el mismo motor de salida.
         skillRegistry.navigationManager.onAutonomousGuidance = { notice ->
             handleNavigationNotice(notice)
+        }
+        skillRegistry.navigationManager.onRouteStarted = {
+            proactiveIdeas.offer(ProactiveMoment.ROUTE_START)
         }
 
         _micSource.value = MicSource.ESP32

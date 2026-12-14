@@ -146,6 +146,11 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
 
+    // ── Trabajo en segundo plano (ideación proactive, issue #23) ──
+    // 2.9.1: última serie compilada antes de Kotlin 2.0; 2.10+ exige metadatos
+    // de Kotlin 2.0 y el proyecto fija Kotlin 1.9.22.
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+
     // ── WebSocket Server ────────────────────────────
     implementation("org.java-websocket:Java-WebSocket:1.5.6")
 
