@@ -876,7 +876,7 @@ fun ProfileScreen(
                         Text(
                             text = FifoMicPermissionCopy.INSTRUCTION,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF0369A1)
+                            color = FifoColors.BluePrimary
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
@@ -884,7 +884,7 @@ fun ProfileScreen(
                         text = FifoMicPermissionCopy.OPEN_SETTINGS_ACTION,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0369A1),
+                        color = FifoColors.BluePrimary,
                         textAlign = TextAlign.End,
                         modifier = Modifier.widthIn(max = 96.dp)
                     )
@@ -2025,7 +2025,7 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFFF1F5F9))
+                                    .background(FifoColors.SlateSurface)
                                     .clickable {
                                         tasteStories = listOf(removed) +
                                             tasteStories.filter { it.id != removed.id }
@@ -2045,7 +2045,7 @@ fun ProfileScreen(
                                     text = "Devolver",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF0369A1)
+                                    color = FifoColors.BluePrimary
                                 )
                             }
                         }

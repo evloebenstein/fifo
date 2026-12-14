@@ -198,7 +198,7 @@ private fun ProvisioningStage(
         }
         Text(
             text = label,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             color = color,
             textAlign = TextAlign.Center
         )
