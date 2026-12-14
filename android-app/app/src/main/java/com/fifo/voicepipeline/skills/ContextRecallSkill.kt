@@ -68,23 +68,45 @@ class ContextRecallSkill(
 
         val result = deepSearch(query)
 
-        return if (result.relevantExcerpts.isNotEmpty()) {
+        // El estado lo decide quien recuperó, no este skill. `found` existió un
+        // momento y se borró: derivar el estado de "hay excerpts" lavaba la ruta
+        // degradada, porque el backend distingue `synthesized` (correlacionó el
+        // modelo) de `fallback` (ensamblado determinista) y las dos traen excerpts.
+        // Vacío = índice local o backend anterior a #22.
+        val status = result.contextStatus.ifBlank {
+            if (result.relevantExcerpts.isNotEmpty()) "local" else "no_evidence"
+        }
+
+        return if (status != "no_evidence") {
             Log.i(
                 TAG,
-                "Contexto encontrado: ${result.conversationsSearched} charlas revisadas, " +
+                "Contexto $status: ${result.conversationsSearched} charlas revisadas, " +
                     "${result.relevantExcerpts.size} coincidencias"
             )
+            val payload = mutableMapOf(
+                "context_status" to status,
+                "query" to query,
+                "synthesized_context" to result.synthesizedContext,
+                "excerpts" to result.relevantExcerpts.joinToString("\n"),
+                "found_entities" to result.foundEntities.joinToString(", "),
+                "conversations_searched" to result.conversationsSearched.toString()
+            )
+            if (result.synthesisEngine.isNotBlank()) {
+                payload["synthesis_engine"] = result.synthesisEngine
+            }
+            if (result.correlations.isNotEmpty()) {
+                payload["correlations"] = result.correlations.joinToString("\n")
+            }
+            if (result.informationGaps.isNotEmpty()) {
+                payload["information_gaps"] = result.informationGaps.joinToString("\n")
+            }
+            if (result.truncated) {
+                payload["truncated"] = "true"
+            }
             SkillResult(
                 success = true,
                 spokenFeedback = "",
-                data = mapOf(
-                    "context_status" to "found",
-                    "query" to query,
-                    "synthesized_context" to result.synthesizedContext,
-                    "excerpts" to result.relevantExcerpts.joinToString("\n"),
-                    "found_entities" to result.foundEntities.joinToString(", "),
-                    "conversations_searched" to result.conversationsSearched.toString()
-                )
+                data = payload
             )
         } else {
             Log.i(TAG, "No se encontró contexto para: '$query'")
