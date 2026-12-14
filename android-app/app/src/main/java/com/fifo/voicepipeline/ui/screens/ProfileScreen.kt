@@ -1032,7 +1032,7 @@ fun ProfileScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "@${username.removePrefix("@")}",
-                            fontSize = 22.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -1051,7 +1051,7 @@ fun ProfileScreen(
                     }
                     Text(
                         text = "Perfil oficial en Fifo Amigos",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.labelMedium,
                         color = FifoColors.LightTextSecondary
                     )
                 }
@@ -1117,7 +1117,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = name.take(1).uppercase(),
-                                        fontSize = 32.sp,
+                                        style = MaterialTheme.typography.displaySmall,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.NavyPrimary
                                     )
@@ -1147,13 +1147,13 @@ fun ProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "${userPosts.size}",
-                                    fontSize = 20.sp,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Publicaciones",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = FifoColors.LightTextSecondary
                                 )
                             }
@@ -1162,13 +1162,13 @@ fun ProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "$daysTogether",
-                                    fontSize = 20.sp,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Días juntos",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = FifoColors.LightTextSecondary
                                 )
                             }
@@ -1176,13 +1176,13 @@ fun ProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "${interests.size}",
-                                    fontSize = 20.sp,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Gustos",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = FifoColors.LightTextSecondary
                                 )
                             }
