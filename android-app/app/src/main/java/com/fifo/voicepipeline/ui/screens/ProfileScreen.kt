@@ -1387,7 +1387,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Editar perfil",
-                                    fontSize = 14.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.LightTextPrimary
                                 )
@@ -1418,7 +1418,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Configurar app",
-                                    fontSize = 14.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
@@ -1458,7 +1458,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Mis publicaciones (${userPosts.size})",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (isPostsSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isPostsSel) FifoColors.NavyPrimary else FifoColors.LightTextSecondary
                                 )
@@ -1495,7 +1495,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Gustos en detalle (${tasteStories.size})",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (isTastesSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isTastesSel) FifoColors.NavyPrimary else FifoColors.LightTextSecondary
                                 )
