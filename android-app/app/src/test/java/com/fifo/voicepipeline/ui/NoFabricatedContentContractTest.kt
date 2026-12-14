@@ -19,7 +19,8 @@ import java.io.File
  *
  * 1. **Guardas de forma del fuente.** Leen el `.kt` y buscan los patrones que
  *    esta tarea borró: el sembrado de actividades, los cupos y las distancias
- *    escritos como literal, el interruptor nocturno sin cable y el toast que
+ *    escritos como literal, el borrador de «propón un encuentro» con cupos,
+ *    fecha y distancia inventados, el interruptor nocturno sin cable y el toast que
  *    afirmaba una entrega inexistente. No ejecutan la app: solo impiden que el
  *    contenido inventado vuelva sin que nadie lo note. Son la misma técnica que
  *    `UiLegibilityContractTest`.
@@ -95,6 +96,85 @@ class NoFabricatedContentContractTest {
                 "cantidad inventada. El alta real de inscritos llega por `toggleJoinActivity`.",
             hits.isEmpty(),
         )
+    }
+
+    @Test
+    fun `ActivitySuggestionPolicy no vuelve a inventar cupos en el borrador`() {
+        val hits = codeLines("data/modules/ActivitySuggestionPolicy.kt")
+            .filter {
+                it.contains(Regex("\"Quedan\\s+\\d+\\s+cupos\"")) ||
+                    it.contains(Regex("spotsMax\\s*=\\s*[1-9]")) ||
+                    it.contains(Regex("spotsTaken\\s*=\\s*[1-9]"))
+            }
+        assertTrue(
+            "El borrador de actividad vuelve a declarar una disponibilidad que nadie contó: $hits. " +
+                "Un borrador no tiene lista de asistentes: `spotsLabel` va vacío y `spotsMax`/`spotsTaken` " +
+                "en 0 (= sin declarar). El conteo real lo escribe `CommunityActivityDao` desde su columna " +
+                "y `toggleJoinActivity` al inscribir a alguien.",
+            hits.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `ActivitySuggestionPolicy no vuelve a inventar una distancia`() {
+        val hits = codeLines("data/modules/ActivitySuggestionPolicy.kt")
+            .filter { it.contains(Regex("\"A\\s+\\d+(\\.\\d+)?\\s*(km|m)\"")) || it.contains("Cerca de ti") }
+        assertTrue(
+            "El borrador de actividad vuelve a prometer una cercanía que nadie midió: $hits. " +
+                "Nadie calcula la distancia al proponer el encuentro; `distanceLabel` vacío es la " +
+                "respuesta honesta y la pantalla la oculta (issue #24).",
+            hits.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `ActivitySuggestionPolicy no vuelve a fijar una fecha en el borrador`() {
+        val hits = codeLines("data/modules/ActivitySuggestionPolicy.kt")
+            .filter {
+                it.contains(Regex("dateLabel\\s*=\\s*\"[^\"]*\\d")) ||
+                    // Ninguna cadena del borrador puede contener una hora o un día de la
+                    // semana: cubriría también que alguien rebautice la constante honesta.
+                    it.contains(Regex("\"[^\"]*\\d{1,2}:\\d{2}")) ||
+                    it.contains(
+                        Regex(
+                            "\"[^\"]*(?i)(s[aá]bado|domingo|lunes|martes|mi[eé]rcoles|jueves|viernes)",
+                        ),
+                    )
+            }
+        assertTrue(
+            "El borrador vuelve a afirmar un día u hora que la persona nunca eligió: $hits. " +
+                "`dateLabel` es obligatoria en el modelo, así que el borrador dice lo que es " +
+                "(`UNCONFIRMED_DATE_LABEL`) en lugar de inventar una cita; esa etiqueta pertenece a " +
+                "la tarjeta del borrador, no al campo editable del formulario.",
+            hits.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `ActivitiesScreen no vuelve a prellenar una fecha inventada`() {
+        val hits = codeLines("ui/screens/ActivitiesScreen.kt")
+            .filter { it.contains(Regex("\"Próximo[^\"]*\\d")) || it.contains(Regex("generatedDate\\s*=\\s*\"[^\"]*\\d")) }
+        assertTrue(
+            "El diálogo de crear encuentro vuelve a estrenarse con un día y hora que nadie eligió: $hits. " +
+                "El campo «Fecha y hora» es editable y su etiqueta ya dice qué falta; prellenarlo con " +
+                "«Próximo sábado · 16:30» publica una cita falsa si la persona solo toca Publicar.",
+            hits.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `ActivitiesScreen oculta una fecha o distancia vacia en la tarjeta`() {
+        val source = readSource("ui/screens/ActivitiesScreen.kt")
+        for (accessor in listOf("act.dateLabel", "act.distanceLabel")) {
+            val offenders = unguardedRenders(source, accessor)
+            assertTrue(
+                "$accessor se escribe en la UI sin estar dentro de un `isNotBlank()` (líneas " +
+                    "${offenders.joinToString(", ")}). Un valor vacío debe no renderizar: un icono de " +
+                    "calendario sin texto o un « · » colgando es exactamente el ruido que deja una " +
+                    "promesa vacía (issue #24).",
+                offenders.isEmpty(),
+            )
+        }
     }
 
     @Test
@@ -230,6 +310,40 @@ class NoFabricatedContentContractTest {
         readSource(relative).lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("//") && !it.startsWith("/*") && !it.startsWith("*") }
+
+    /**
+     * Líneas que escriben [accessor] en la UI fuera de cualquier
+     * `if (…accessor…isNotBlank())`.
+     *
+     * Sin emulador no se puede mirar la tarjeta; lo que sí se puede probar es que no
+     * exista un camino de render desprotegido. Se recorre el fuente llevando la
+     * profundidad de llaves y anotando dónde abre cada guarda: un `Text(act.dateLabel, …)`
+     * o un `"${act.distanceLabel}"` que no caiga dentro de una guarda queda denunciado.
+     * Sirve para la forma del fuente, no para el píxel: no comprueba que el resultado se
+     * vea bien, solo que no hay una rama que renderice el vacío.
+     */
+    private fun unguardedRenders(source: String, accessor: String): List<String> {
+        val renderDirect = Regex("Text\\(\\s*${Regex.escape(accessor)}\\s*,")
+        val renderInTemplate = Regex("\\$\\{${Regex.escape(accessor)}\\}")
+        val guards = ArrayDeque<Int>()
+        val offenders = mutableListOf<String>()
+        var depth = 0
+        for ((index, raw) in source.lines().withIndex()) {
+            val line = raw.trim()
+            if (line.startsWith("//") || line.startsWith("*") || line.startsWith("/*")) continue
+            val lineDepth = depth
+            while (guards.isNotEmpty() && lineDepth <= guards.first()) guards.removeFirst()
+            if (line.contains("$accessor.isNotBlank()")) guards.addLast(lineDepth)
+            val renders = renderDirect.containsMatchIn(line) || renderInTemplate.containsMatchIn(line)
+            if (renders && guards.isEmpty()) offenders.add("${index + 1}: $line")
+            depth += line.count { it == '{' } - line.count { it == '}' }
+        }
+        check(depth == 0) {
+            "La guarda de forma no pudo parear las llaves de ActivitiesScreen: sobraron $depth. " +
+                "Sin un conteo confiable de bloques, `unguardedRenders` no demuestra nada."
+        }
+        return offenders
+    }
 
     /**
      * Localiza el fuente subiendo desde el directorio de trabajo de Gradle hasta

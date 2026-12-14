@@ -18,6 +18,12 @@ import com.fifo.voicepipeline.data.model.CommunityActivityItem
  * - una idea de 8 a 55 caracteres se usa como título; en otro caso se usa el
  *   título por defecto;
  * - una idea de más de 20 caracteres se cita en la descripción.
+ *
+ * Nada del borrador se inventa (issue #24): el borrador describe una **propuesta**,
+ * no el mundo. No hay cupos contados, no hay distancia medida y no hay fecha
+ * elegida por nadie, así que esas tres cosas se declaran vacías o se dicen como
+ * lo que son. La pantalla rellena sus campos editables con lo que el borrador sí
+ * sabe (título, descripción, lugar, gustos) y deja el resto en su valor de formulario.
  */
 internal object ActivitySuggestionPolicy {
 
@@ -31,6 +37,16 @@ internal object ActivitySuggestionPolicy {
     private const val MAX_TITLE_LENGTH = 55
     private const val MIN_DESCRIPTION_LENGTH = 20
     private const val MAX_PROFILE_TASTES = 2
+
+    /**
+     * Etiqueta de fecha de un borrador. `CommunityActivityItem.dateLabel` es
+     * obligatoria, así que el borrador no puede ir vacío: dice lo que es —una
+     * propuesta cuyo día y hora todavía no acordó nadie— en vez de afirmar un
+     * «Próximo sábado · 16:00» que nadie eligió. Reutiliza las palabras del
+     * propio formulario («Fecha y hora») y el verbo ya usado en la app para lo
+     * no verificado («confirmar»); no estrena redacción.
+     */
+    const val UNCONFIRMED_DATE_LABEL = "Fecha y hora por confirmar"
 
     fun draft(
         ideaPrompt: String,
@@ -68,12 +84,17 @@ internal object ActivitySuggestionPolicy {
             id = "draft_suggested",
             title = generatedTitle,
             description = generatedDescription,
-            spotsLabel = "Quedan 7 cupos",
-            spotsMax = 8,
-            spotsTaken = 1,
-            dateLabel = "Próximo sábado · 16:00",
+            // Nadie contó asistentes ni fijó un cupo: no se afirma disponibilidad.
+            // `spotsMax = 0` significa "cupo no declarado"; un borrador no se lista
+            // como actividad, por eso no cae en la píldora «Cupos completos».
+            spotsLabel = "",
+            spotsMax = 0,
+            spotsTaken = 0,
+            dateLabel = UNCONFIRMED_DATE_LABEL,
             locationName = suggestion.defaultLocation,
-            distanceLabel = "A 500 m",
+            // Nadie midió la distancia: prometer «A 500 m» manda a una persona mayor
+            // a un encuentro que puede estar a tres cuadras o a cinco kilómetros.
+            distanceLabel = "",
             iconCategory = suggestion.category,
             organizerId = organizerId,
             organizerName = organizerName.ifBlank { "Vecino" },
