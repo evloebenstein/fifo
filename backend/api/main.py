@@ -10,7 +10,7 @@ import re
 import urllib.parse
 import urllib.request
 import urllib.error
-from typing import List, Optional, Any, Dict
+from typing import List, Optional, Any, Dict, Tuple
 from fastapi import FastAPI, HTTPException, Query, Depends, Header
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -336,7 +336,7 @@ def _migrate_knowledge_nodes_unique(conn, cursor):
 # | relation_type        | src -> dst                 | simétrica | evidencia (sin LLM nuevo)                                                        | peso                       |
 # |----------------------|----------------------------|-----------|----------------------------------------------------------------------------------|----------------------------|
 # | co_mentioned         | cualquier tipo -> mismo    | sí        | dos nodos comparten conversation_id en knowledge_node_mentions                    | +1 por conversación        |
-# | has_role             | person -> concept          | no        | contacts_insights[].relationship_role de la consolidación                        | +1 (fijo por relación)     |
+# | has_role             | person -> concept          | no        | contacts_insights[].relationship_role de la consolidación                        | +1 (fija por relación)     |
 # | family_of            | person -> person           | no        | rol familiar (hijo, nieta, esposa...) y otra persona nombrada en el mismo turno  | +1                         |
 # | located_at           | person -> place            | no        | nodo place nombrado dentro del mismo turno que la persona                        | +1                         |
 # | related_to_medical   | person -> medical          | no        | nodo medical nombrado dentro del mismo turno que la persona                      | +1                         |
@@ -952,6 +952,908 @@ def _ensure_knowledge_node_canonical_guard(max_attempts: int = 3, retry_delay: f
     _run_unique_guard(_migrate_knowledge_node_canonical_keys, "knowledge_nodes canonical_key", max_attempts, retry_delay)
 
 
+# -----------------------------------------------------------------------------
+# Rutinas: ventana esperada, hechos de sorpresa y confianza por cumplimiento
+# (ADR-0058, issue #25 unidad 1)
+# -----------------------------------------------------------------------------
+# Que cambia frente al bloque 8 de `analyze_and_consolidate_conversation`.
+#
+# ANTES: si la conversación mencionaba la rutina y contenia un literal de queja
+# (la lista de `_ROUTINE_DECLARED_IMPEDIMENT_TERMS`) se insertaba una fila en
+# `routine_anomalies` con solo prosa; si no, `confidence_score += 0.03` y
+# `last_observed_at = CURRENT_TIMESTAMP`. Nadie predijo nada y nada se comparo con
+# lo ocurrido: era un detector de sentimiento con nombre de modelo del mundo, y el
+# puntito premiaba HABLAR del habito, no tenerlo. Una rutina jamás cumplida pero
+# muy nombrada podia quedar en 1.0.
+#
+# AHORA: de cada rutina activa se deriva una VENTANA ESPERADA (`typical_time_str`
+# si existe; si no, `time_anchor` + `frequency_rule`). Cada ocurrencia declarada
+# entra al historial `routine_observations`. Al CERRAR la ventana se emite un
+# hecho distinguible:
+#   compliance   - hubo evidencia dentro de la ventana
+#   shift        - hubo evidencia en el ciclo, pero fuera de la ventana
+#   miss         - la ventana cerro sin evidencia y había historial previo
+#   no_evidence  - arranque en frío: no se puede afirmar ninguna de las dos
+# `confidence_score` pasa a ser la tasa de cumplimiento sobre los hechos mas
+# recientes: BAJA por omisión y SUBE por cumplimiento. Mencionar no mueve nada.
+#
+# Coste: CERO llamadas LLM nuevas y CERO llamadas de red. Es aritmética
+# determinista sobre filas que ya viven en MySQL (ADR-0058 seccion 4). Ninguna
+# funcion de este bloque produce una frase para locutar: "los sensores emiten
+# hechos, no frases" (AGENTS.md). La redaccion sigue siendo del modelo frontal,
+# que recibe `routinesAnalyzed`/`anomaliesDetected` como payload estructurado.
+#
+# HUECOS CONOCIDOS, declarados en voz alta y no disimulados (ADR-0058 "Huecos"):
+#   1. El cumplimiento se DECLARA en la conversación, no se sensa. Fifo no sabe si
+#      la pastilla se tomo: sabe que el usuario lo dijo. El error de predcripcion
+#      hereda ese sesgo y nunca debe presentarse como medición objetiva. Un usuario
+#      que deja de hablar de un habito que SI cumple acumula omisiones falsas.
+#   2. `after_meals` necesita la comida registrada para anclar la franja. No hay
+#      tabla de comidas en este camino, así que la expectativa degrada a la franja
+#      fija del ancla (`_ROUTINE_MEAL_BANDS`) y la omisión es menos fiable.
+#   3. `observed_at` es el momento del upload, no el del hecho: una conversación
+#      subida al día siguiente desplaza su observación 24 h (y puede convertir un
+#      cumplimiento en desplazamiento).
+#   4. El borrado remoto de conversaciones no existe (ADR-0049) y este historial
+#      amplia esa superficie. `routine_observations` cuelga de la rutina con
+#      ON DELETE CASCADE para que borrar la rutina borre su historial en MySQL.
+#   5. La evaluación corre cuando sube una conversación; no hay programador nuevo
+#      (ADR-0057). Si el usuario no habla en días, las ventanas se evalúan todas
+#      juntas en el siguiente upload. Los hechos son los mismos; solo llegan tarde.
+
+# Franjas horarias de cada ancla declarada. `night` cruza medianoche a proposito:
+# la envoltura es un caso de prueba (test_night_anchor_window_wraps_midnight), no
+# un descuido. Son la incertidumbre DECLARADA del dato: si no hay hora tipica,
+# Fifo no puede exigir mas precision que la franja.
+_ROUTINE_ANCHOR_WINDOWS: Dict[str, Any] = {
+    "morning":   ((6, 0), (11, 0)),
+    "noon":      ((11, 0), (15, 0)),
+    "afternoon": ((15, 0), (19, 0)),
+    "evening":   ((19, 0), (22, 0)),
+    "night":     ((22, 0), (6, 0)),
+}
+
+# Franjas degradadas para `after_meals` (hueco 2 de la lista de arriba): se anclan
+# a la franja del ancla correspondiente porque no hay comida registrada en BD.
+_ROUTINE_MEAL_BANDS: Dict[str, Any] = {
+    "morning":   ((7, 30), (11, 0)),
+    "noon":      ((13, 0), (16, 30)),
+    "afternoon": ((13, 0), (16, 30)),
+    "evening":   ((20, 0), (23, 0)),
+    "night":     ((20, 0), (23, 0)),
+}
+
+_ROUTINE_DEFAULT_ANCHOR = "morning"
+_ROUTINE_DEFAULT_FREQUENCY = "daily"
+# Tolerancia alrededor de `typical_time_str`: dentro = cumplimiento, fuera del
+# ciclo = nada, en el ciclo pero fuera de la ventana = desplazamiento.
+_ROUTINE_WINDOW_TOLERANCE_MINUTES = 60
+# Días hacia atras que se evalúan por request. Acotado para que el coste sea
+# constante y no dependa de cuanto lleve sin hablarse de la rutina.
+_ROUTINE_LOOKBACK_DAYS = 21
+# Hechos evaluados mas recientes que entran a la tasa de cumplimiento. Ventana
+# finita a proposito: una racha nueva puede recuperar una degradacion vieja.
+_ROUTINE_CONFIDENCE_FACTS = 12
+# Prior del estimador (4 aciertos, 1 falta): con historial vacío da exactamente el
+# DEFAULT 0.8 de `user_daily_routines.confidence_score` y converge a la tasa
+# empirica a medida que llegan hechos.
+_ROUTINE_PRIOR_SUCCESSES = 4.0
+_ROUTINE_PRIOR_FAILURES = 1.0
+# Punto que aporta cada hecho a la tasa. `no_evidence` y `pending` NO están: una
+# ventana que no se pudo evaluar no vota en ninguna direccion.
+_ROUTINE_FACT_POINTS: Dict[str, float] = {
+    "compliance": 1.0,
+    "shift": 0.5,
+    "miss": 0.0,
+}
+_ROUTINE_ANOMALY_FACT_KINDS = ("miss", "shift")
+# Severidad determinista segun la racha de omisiones del mismo ciclo seguido.
+_ROUTINE_ANOMALY_SEVERITY = {1: "medium", 2: "medium", 3: "high"}
+_ROUTINE_ANOMALY_SHIFT_SEVERITY = "low"
+
+# Literales de queja. SON EVIDENCIA DECLARADA, NO VEREDICTO (ADR-0058 seccion 1:
+# "mencionar no es hacer"). Se guardan como bandera en la observación para que el
+# modelo frontal sepa que la persona lo dijo; NINGUNA decision de cumplimiento,
+# omisión, anomalía o confianza los lee. `KeywordDetectorRemovalTest` falla si se
+# reintroducen como veredicto: los literales solo pueden aparecer en esta lista y
+# en la funcion que los devuelve como dato.
+_ROUTINE_DECLARED_IMPEDIMENT_TERMS = (
+    "no pude", "no alcancé", "se me olvidó", "me dolió", "dolor",
+    "mareada", "mareado", "cansada", "cansado", "malestar", "no salí",
+)
+
+# DDL única de `routine_observations` (issue #25). La consumen
+# `ensure_schema_migrations` y debe coincidir con la seccion 2.13.1 de
+# backend/init/01_schema.sql. Issue #22 dejo esta misma tabla declarada dos veces
+# (:409 y :1022) en Python; aquí hay UN solo literal de CREATE y
+# `RoutinePredictionTest` lo comprueba, junto con el contrato de columnas
+# contra el archivo de schema.
+_ROUTINE_OBSERVATIONS_DDL = """
+            CREATE TABLE IF NOT EXISTS routine_observations (
+                id VARCHAR(64) NOT NULL PRIMARY KEY,
+                user_id VARCHAR(64) NOT NULL,
+                routine_id VARCHAR(64) NOT NULL,
+                observed_at DATETIME NOT NULL,
+                source_conversation_id VARCHAR(64) NULL DEFAULT NULL,
+                evidence VARCHAR(32) NOT NULL DEFAULT 'declared_in_conversation',
+                fact_kind VARCHAR(20) NULL DEFAULT NULL,
+                expected_window_start DATETIME NULL DEFAULT NULL,
+                expected_window_end DATETIME NULL DEFAULT NULL,
+                overflow_minutes INT NULL DEFAULT NULL,
+                declared_impediment TINYINT(1) NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_routine_obs_conv (routine_id, source_conversation_id),
+                INDEX idx_routine_obs_routine_time (routine_id, observed_at),
+                INDEX idx_routine_obs_user (user_id),
+                CONSTRAINT fk_routine_obs_user FOREIGN KEY (user_id) REFERENCES users(id)
+                    ON DELETE CASCADE ON UPDATE CASCADE,
+                CONSTRAINT fk_routine_obs_routine FOREIGN KEY (routine_id) REFERENCES user_daily_routines(id)
+                    ON DELETE CASCADE ON UPDATE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
+        """
+
+# Columnas de expectativa que `routine_anomalies` necesita para que una anomalía
+# sea REFUTABLE. Con solo `anomaly_description` (prosa) no se puede distinguir
+# "no ocurrio" de "no lo supe registrar": ADR-0058 seccion 1.
+_ROUTINE_ANOMALY_COLUMNS: Dict[str, str] = {
+    "fact_kind": "VARCHAR(20) NULL DEFAULT NULL",
+    "expected_start_at": "DATETIME NULL DEFAULT NULL",
+    "expected_end_at": "DATETIME NULL DEFAULT NULL",
+    "expected_cycle_start_at": "DATETIME NULL DEFAULT NULL",
+    "expected_cycle_end_at": "DATETIME NULL DEFAULT NULL",
+    "observed_at": "DATETIME NULL DEFAULT NULL",
+    "overflow_minutes": "INT NULL DEFAULT NULL",
+    "omission_streak": "INT NULL DEFAULT NULL",
+}
+_ROUTINE_ANOMALY_UNIQUE_KEY = "uq_anomaly_routine_fact (routine_id, fact_kind, expected_start_at)"
+
+
+def _routine_now() -> datetime.datetime:
+    """Costura de reloj del camino de rutinas: la UNICA lectura de hora.
+
+    Las funciones de predicción no leen el reloj (ADR-0058 pide que la ventana y
+    el error de predicción sean puros); reciben la referencia como argumento. El
+    único que la obtiene es este seam, facil de congelar en los tests.
+    """
+    return datetime.datetime.now()
+
+
+def _routine_norm_text(value: Any) -> str:
+    """Normalizacion case/acentos-insensible, alineada con la collation de MySQL.
+
+    `utf8mb4_es_0900_ai_ci` es sensible a MAYUSCULAS Y ACENTOS por igual, o sea
+    "presion" == "presión". Python replica ese criterio a proposito (mismo
+    fundamento que `_entity_canonical_key`): un test que exija distinguir acentos
+    pasaría en pytest y mentiría contra produccion. No se puede usar aquí
+    `unicodedata` en modo NFC-comparacion: se quitan las marcas diacriticas.
+    """
+    if not value:
+        return ""
+    text = unicodedata.normalize("NFKD", str(value))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = text.casefold()
+    return " ".join(re.sub(r"[^\w\s]", " ", text, flags=re.UNICODE).split())
+
+
+def _routine_as_naive_datetime(value: Any) -> Optional[datetime.datetime]:
+    """Convierte datetime/date/str de MySQL a datetime naive, o None.
+
+    Las columnas son DATETIME/TIMESTAMP y el driver devuelve `datetime`, pero las
+    rutas `CAST(... AS CHAR)` y los fixtures de test entregan texto. Se quita el
+    `tzinfo` porque las ventanas se calculan en la hora local del servidor, que es
+    la misma base que usan las columnas TIMESTAMP.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        if value.tzinfo is not None:
+            value = value.replace(tzinfo=None)
+        return value
+    if isinstance(value, datetime.date):
+        return datetime.datetime(value.year, value.month, value.day)
+    text = str(value).strip()
+    if not text:
+        return None
+    text = text.replace("T", " ")
+    if text.endswith("Z"):
+        text = text[:-1]
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(text[:26], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _routine_observed_at_values(observations: Any) -> List[datetime.datetime]:
+    """Observaciones (datetime | str | fila) ordenadas ascendente, sin duplicados."""
+    moments = []
+    for item in observations or []:
+        if isinstance(item, dict):
+            value = _routine_as_naive_datetime(item.get("observed_at") or item.get("observedAt"))
+        elif isinstance(item, (list, tuple)) and item:
+            value = _routine_as_naive_datetime(item[0])
+        else:
+            value = _routine_as_naive_datetime(item)
+        if value is not None:
+            moments.append(value)
+    return sorted(set(moments))
+
+
+def routine_time_of_day(value: Any) -> Optional[datetime.timedelta]:
+    """Desplazamiento desde medianoche de "08:30", "8.30", "0830", "8 pm", "8:30 hrs".
+
+    None si no hay hora interpretable (el dato degrada a la franja del ancla).
+    No adivina: "temprano" o "despues de almorzar" devuelven None a proposito.
+    """
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    match = re.search(r"(\d{1,2})\s*(?:[:.h]|\s)?\s*(\d{1,2})?", text)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minutes = int(match.group(2) or 0)
+    meridiem = re.search(r"(a\.?\s*m\.?|p\.?\s*m\.?)", text)
+    if meridiem:
+        tag = meridiem.group(1).replace(".", "").replace(" ", "")
+        if tag == "pm" and hour != 12:
+            hour += 12
+        elif tag == "am" and hour == 12:
+            hour = 0
+    if hour > 23 or minutes > 59:
+        return None
+    return datetime.timedelta(hours=hour, minutes=minutes)
+
+
+def routine_frequency_rule(routine: Dict[str, Any]) -> str:
+    """Regla de frecuencia normalizada. Un valor no reconocido se trata como
+    `daily` (el DEFAULT del schema) y NO como "nunca": una rutina declarada con una
+    regla que Fifo no entiende sigue siendo una rutina declarada."""
+    raw = _routine_norm_text((routine or {}).get("frequency_rule"))
+    if raw in ("daily", "weekdays", "weekly", "after_meals"):
+        return raw
+    return _ROUTINE_DEFAULT_FREQUENCY
+
+
+def routine_anchor(routine: Dict[str, Any]) -> str:
+    raw = _routine_norm_text((routine or {}).get("time_anchor"))
+    return raw if raw in _ROUTINE_ANCHOR_WINDOWS else _ROUTINE_DEFAULT_ANCHOR
+
+
+def routine_weekly_weekday(routine: Dict[str, Any], observations: Any,
+                           reference_time: datetime.datetime) -> int:
+    """Dia de la semana objetivo de una rutina `weekly`.
+
+    Se fija con la PRIMERA observación (es inmutable: una ocurrencia nueva no puede
+    reescribir las ventanas históricas y cambiar retroactivamente la tasa de
+    cumplimiento). Sin historial se usa `created_at`, luego `last_observed_at` y,
+    si tampoco existe, el día de la referencia.
+    """
+    moments = _routine_observed_at_values(observations)
+    if moments:
+        return moments[0].weekday()
+    for key in ("created_at", "last_observed_at"):
+        value = _routine_as_naive_datetime((routine or {}).get(key))
+        if value is not None:
+            return value.weekday()
+    return reference_time.weekday()
+
+
+def routine_is_expected_on(routine: Dict[str, Any], day: datetime.date, *,
+                           frequency_rule: Optional[str] = None,
+                           weekly_weekday: Optional[int] = None) -> bool:
+    """Si la regla de frecuencia espera la rutina el día `day` (puro: sin reloj)."""
+    rule = frequency_rule or routine_frequency_rule(routine)
+    if rule == "weekdays":
+        return day.weekday() < 5
+    if rule == "weekly":
+        target = day.weekday() if weekly_weekday is None else weekly_weekday
+        return day.weekday() == target
+    # daily y after_meals: todos los días.
+    return True
+
+
+def routine_window_for_day(routine: Dict[str, Any], day: datetime.date) -> Optional[Tuple[datetime.datetime, datetime.datetime]]:
+    """Ventana esperada de `routine` el día `day`, o None si no aplica.
+
+    `typical_time_str` manda: la ventana es [hora - tolerancia, hora + tolerancia].
+    Sin hora tipica se usa la franja del ancla, y para `after_meals` la franja de
+    comida degradada. Una franja que termina despues de medianoche (`night`)
+    envuelve al día siguiente: el invariante es end > start, siempre.
+    """
+    if day is None:
+        return None
+    base = datetime.datetime(day.year, day.month, day.day)
+    offset = routine_time_of_day((routine or {}).get("typical_time_str"))
+    if offset is not None:
+        tolerance = datetime.timedelta(minutes=_ROUTINE_WINDOW_TOLERANCE_MINUTES)
+        centre = base + offset
+        return (centre - tolerance, centre + tolerance)
+    rule = routine_frequency_rule(routine)
+    bands = _ROUTINE_MEAL_BANDS if rule == "after_meals" else _ROUTINE_ANCHOR_WINDOWS
+    band = bands.get(routine_anchor(routine))
+    if band is None:
+        return None
+    (h1, m1), (h2, m2) = band
+    start = base + datetime.timedelta(hours=h1, minutes=m1)
+    end = base + datetime.timedelta(hours=h2, minutes=m2)
+    if end <= start:
+        end += datetime.timedelta(days=1)
+    return (start, end)
+
+
+def routine_cycle_for_window(routine: Dict[str, Any], window: Tuple[datetime.datetime, datetime.datetime], *,
+                             frequency_rule: Optional[str] = None) -> Tuple[datetime.datetime, datetime.datetime]:
+    """Franja del ciclo en la que la rutina debia ocurrir.
+
+    `weekly` da la semana ISO completa; el resto, el día natural de la ventana.
+    El desplazamiento SOLO se afirma si hubo evidencia dentro del ciclo: fuera de
+    el ciclo no hay desplazamiento, hay ausencia (y la ausencia no es evidencia).
+    """
+    rule = frequency_rule or routine_frequency_rule(routine)
+    day = datetime.datetime(window[0].year, window[0].month, window[0].day)
+    if rule == "weekly":
+        monday = day - datetime.timedelta(days=day.weekday())
+        return (monday, monday + datetime.timedelta(days=7))
+    return (day, day + datetime.timedelta(days=1))
+
+
+def routine_expectation_exists_for(routine: Dict[str, Any],
+                                   window: Tuple[datetime.datetime, datetime.datetime]) -> bool:
+    """Si la ventana corresponde a una expectativa que ya estaba declarada.
+
+    Una rutina creada el martes a las 10:00 no tenia expectativa para la ventana del
+    martes a las 07:30: ni cumplimiento afirmable, ni omisión, ni desplazamiento.
+    La regla vive en `routine_window_fact`, que la aplica antes de cualquier
+    veredicto que no sea evidencia positiva.
+    """
+    created_at = _routine_as_naive_datetime((routine or {}).get("created_at"))
+    return created_at is None or window[0] >= created_at
+
+
+def routine_miss_is_admissible(routine: Dict[str, Any], window: Tuple[datetime.datetime, datetime.datetime], *,
+                               first_observed_at: Optional[datetime.datetime]) -> Tuple[bool, str]:
+    """Guard de arranque en frío: cuando NO se puede afirmar una omisión.
+
+    Una omisión es la afirmación mas fuerte de este camino y su evidencia es la
+    ausencia de evidencia, que es justo lo que el sistema no puede observar. Solo es
+    admisible si antes de que cerrara la ventana ya había AL MENOS una observación de
+    esa rutina (Fifo suele oirla). Si no, el hecho es `no_evidence` y no vota: ni
+    sube, ni baja, ni genera anomalía. La otra cara del arranque en frío (la ventana
+    anterior a `created_at`) la cubre `routine_expectation_exists_for`.
+    """
+    if first_observed_at is None:
+        return (False, "cold_start_no_history")
+    if first_observed_at >= window[1]:
+        return (False, "cold_start_no_history")
+    return (True, "")
+
+
+def _routine_window_shift_minutes(window: Tuple[datetime.datetime, datetime.datetime],
+                                  moment: datetime.datetime) -> int:
+    """Minutos de desbordamiento de una observación respecto de su ventana."""
+    if moment < window[0]:
+        return int((window[0] - moment).total_seconds() // 60)
+    if moment >= window[1]:
+        return int((moment - window[1]).total_seconds() // 60)
+    return 0
+
+
+def routine_window_fact(routine: Dict[str, Any], window: Tuple[datetime.datetime, datetime.datetime],
+                        observations: Any, reference_time: datetime.datetime, *,
+                        frequency_rule: Optional[str] = None,
+                        first_observed_at: Optional[datetime.datetime] = "unset") -> Dict[str, Any]:
+    """Hecho de sorpresa de UNA ventana cerrada. Puro: la referencia entra dada.
+
+    Devuelve dict con `kind` en {compliance, shift, miss, no_evidence, pending} y
+    la expectativa que lo origino, para que el hecho sea refutable.
+    """
+    moments = _routine_observed_at_values(observations)
+    if first_observed_at == "unset":
+        first_observed_at = moments[0] if moments else None
+    cycle = routine_cycle_for_window(routine, window, frequency_rule=frequency_rule)
+    fact = {
+        "routine_id": (routine or {}).get("id"),
+        "kind": "pending",
+        "window_start": window[0],
+        "window_end": window[1],
+        "cycle_start": cycle[0],
+        "cycle_end": cycle[1],
+        "observed_at": None,
+        "overflow_minutes": 0,
+        "reason": "",
+        "expected_time": (routine or {}).get("typical_time_str"),
+        "anchor": routine_anchor(routine),
+        "frequency_rule": frequency_rule or routine_frequency_rule(routine),
+    }
+
+    if window[1] > reference_time:
+        # La ventana sigue abierta: todavia no hay nada que comparar. Emitir un
+        # hecho aquí sería contar como omisión algo que aun puede ocurrir.
+        fact["kind"] = "pending"
+        fact["reason"] = "window_still_open"
+        return fact
+
+    inside = [m for m in moments if window[0] <= m < window[1]]
+    if inside:
+        fact["kind"] = "compliance"
+        fact["observed_at"] = min(inside)
+        return fact
+
+    # Si la ventana abrio antes de que la rutina fuera declarada, no había
+    # expectativa que satisfacer NI que romper: no se afirma ni desplazamiento ni
+    # omisión. El cumplimiento si se acepta: hay evidencia positiva dentro.
+    if not routine_expectation_exists_for(routine, window):
+        fact["kind"] = "no_evidence"
+        fact["reason"] = "routine_not_declared_yet"
+        return fact
+
+    in_cycle = [m for m in moments if cycle[0] <= m < cycle[1]]
+    if in_cycle:
+        nearest = min(in_cycle, key=lambda m: _routine_window_shift_minutes(window, m))
+        fact["kind"] = "shift"
+        fact["observed_at"] = nearest
+        fact["overflow_minutes"] = _routine_window_shift_minutes(window, nearest)
+        return fact
+
+    admissible, why = routine_miss_is_admissible(routine, window, first_observed_at=first_observed_at)
+    if not admissible:
+        # Arranque en frío: se reporta la ausencia de evidencia, jamás una
+        # omisión falsa (requisito duro de issue #25).
+        fact["kind"] = "no_evidence"
+        fact["reason"] = why
+        return fact
+
+    fact["kind"] = "miss"
+    fact["overflow_minutes"] = _routine_window_shift_minutes(window, reference_time)
+    fact["reason"] = "window_closed_without_evidence"
+    return fact
+
+
+def routine_closed_windows(routine: Dict[str, Any], reference_time: datetime.datetime, *,
+                           lookback_days: int = _ROUTINE_LOOKBACK_DAYS,
+                           weekly_weekday: Optional[int] = None,
+                           frequency_rule: Optional[str] = None) -> List[Tuple[datetime.datetime, datetime.datetime]]:
+    """Ventanas esperadas cuyo día cae en la ventana de evaluación, ordenadas."""
+    rule = frequency_rule or routine_frequency_rule(routine)
+    weekday = (weekly_weekday if weekly_weekday is not None
+               else routine_weekly_weekday(routine, [], reference_time))
+    windows = []
+    for offset in range(max(0, int(lookback_days)) + 1):
+        day = reference_time.date() - datetime.timedelta(days=offset)
+        if not routine_is_expected_on(routine, day, frequency_rule=rule, weekly_weekday=weekday):
+            continue
+        window = routine_window_for_day(routine, day)
+        if window is not None:
+            windows.append(window)
+    return sorted(windows, key=lambda w: w[0])
+
+
+def routine_window_containing(routine: Dict[str, Any], moment: datetime.datetime, *,
+                              lookback_days: int = _ROUTINE_LOOKBACK_DAYS,
+                              weekly_weekday: Optional[int] = None) -> Optional[Tuple[datetime.datetime, datetime.datetime]]:
+    """Ventana esperada que contiene `moment`, o None si la rutina no espera nada.
+
+    Se mira también el día anterior porque `night` envuelve medianoche: una
+    observación a las 01:30 de un miercoles pertenece a la ventana del martes.
+    """
+    rule = routine_frequency_rule(routine)
+    weekday = (weekly_weekday if weekly_weekday is not None
+               else routine_weekly_weekday(routine, [], moment))
+    for offset in range(max(0, int(lookback_days)) + 1):
+        day = moment.date() - datetime.timedelta(days=offset)
+        if not routine_is_expected_on(routine, day, frequency_rule=rule, weekly_weekday=weekday):
+            continue
+        window = routine_window_for_day(routine, day)
+        if window is not None and window[0] <= moment < window[1]:
+            return window
+    return None
+
+
+def evaluate_routine_prediction(routine: Dict[str, Any], observations: Any, *,
+                                reference_time: datetime.datetime,
+                                lookback_days: int = _ROUTINE_LOOKBACK_DAYS) -> List[Dict[str, Any]]:
+    """Hechos de sorpresa de todas las ventanas cerradas de una rutina.
+
+    `observations` son los momentos declarados (datetime, str o fila). La funcion
+    no toca la BD ni el reloj: la referencia y el historial entran como argumentos,
+    o sea los límites (apertura, cierre, medianoche, borde de día) se pueden probar
+    sin falsificar la hora del sistema.
+    """
+    moments = _routine_observed_at_values(observations)
+    first_observed_at = moments[0] if moments else None
+    rule = routine_frequency_rule(routine)
+    weekday = routine_weekly_weekday(routine, moments, reference_time)
+    windows = routine_closed_windows(routine, reference_time, lookback_days=lookback_days,
+                                     weekly_weekday=weekday, frequency_rule=rule)
+    facts = []
+    streak = 0
+    for window in windows:
+        fact = routine_window_fact(routine, window, moments, reference_time,
+                                   frequency_rule=rule, first_observed_at=first_observed_at)
+        if fact["kind"] == "pending":
+            continue
+        if fact["kind"] == "miss":
+            streak += 1
+        elif fact["kind"] in _ROUTINE_FACT_POINTS:
+            streak = 0
+        # `no_evidence` no corta la racha ni la alarga: no voto, no memoria.
+        fact["omission_streak"] = streak
+        fact["weekly_weekday"] = weekday
+        facts.append(fact)
+    return facts
+
+
+def routine_confidence_from_facts(facts: Any) -> Optional[float]:
+    """Confianza = tasa de cumplimiento sobre los hechos evaluados mas recientes.
+
+    Devuelve None cuando no hay NINGUN hecho evaluable: sin evidencia la respuesta
+    es "sin evidencia", no un número. Nunca suma 0.03 por mencionar.
+    """
+    evaluated = [f for f in (facts or []) if (f or {}).get("kind") in _ROUTINE_FACT_POINTS]
+    if not evaluated:
+        return None
+    window = evaluated[-_ROUTINE_CONFIDENCE_FACTS:]
+    points = sum(_ROUTINE_FACT_POINTS.get(f["kind"], 0.0) for f in window)
+    denominator = len(window) + _ROUTINE_PRIOR_SUCCESSES + _ROUTINE_PRIOR_FAILURES
+    value = (points + _ROUTINE_PRIOR_SUCCESSES) / denominator
+    return round(min(1.0, max(0.0, value)), 2)
+
+
+def _routine_declared_impediments(text: Any) -> List[str]:
+    """Terminos de queja presentes en `text`, como DATO del turno del usuario.
+
+    Unica consumidora de `_ROUTINE_DECLARED_IMPEDIMENT_TERMS`. No devuelve
+    veredicto: quien llame aquí para decidir cumplimiento, omisión o anomalía esta
+    reproduciendo el defecto que issue #25 elimina. Se compara con la misma
+    normalización de la collation de MySQL (acentos y mayusculas dan igual), así
+    que un termino coincide también dentro de palabras derivadas: es deliberado y es
+    lo mismo que haria un LIKE de MySQL con `utf8mb4_es_0900_ai_ci`.
+    """
+    if not text:
+        return []
+    haystack = f" {_routine_norm_text(text)} "
+    found = []
+    for term in _ROUTINE_DECLARED_IMPEDIMENT_TERMS:
+        needle = _routine_norm_text(term)
+        if needle and needle in haystack:
+            found.append(term)
+    return found
+
+
+def routine_mention_keywords(routine: Dict[str, Any]) -> List[str]:
+    """Palabras con las que se reconoce que la rutina fue mencionada.
+
+    Misma regla que reemplaza: tokens de la normalizada con longitud > 4. Se conserva
+    el umbral para no cambiar que rutinas cuentan como mencionadas; lo que cambia es
+    que una mención ya NO decide ninguna confianza. La coincidencia exige borde de
+    palabra (leccion de issue #22: con subcadena suelta "hora" punteaba "ahora") y se
+    detalla en `routine_was_mentioned`.
+    """
+    name = _routine_norm_text((routine or {}).get("routine_name"))
+    if not name:
+        return []
+    return [token for token in name.split() if len(token) > 4]
+
+
+def routine_was_mentioned(routine: Dict[str, Any], normalized_text: str) -> bool:
+    """Si el texto normalizado de la conversación nombra la rutina.
+
+    Se exige borde de palabra IZQUIERDO (leccion de issue #22: con subcadena suelta
+    "hora" punteaba "ahora"), pero se acepta la continuacion de la palabra para que
+    la flexion espaiola no borre la evidencia: "pastillas" cuenta como mencionar la
+    rutina "Tomar la pastilla". Un hito de fin de palabra estricto perderia
+    menciones legitimas y convertiria un cumplimiento declarado en una omision falsa,
+    que es justo el error que issue #25 prohibe. "pronosticador" sigue sin contar
+    para "pronostico" porque no comparte el prefijo.
+    """
+    text = _routine_norm_text(normalized_text)
+    if not text:
+        return False
+    for keyword in routine_mention_keywords(routine):
+        if re.search(rf"(?<![\w]){re.escape(keyword)}", text):
+            return True
+    return False
+
+
+def _routine_iso(moment: Optional[datetime.datetime]) -> Optional[str]:
+    """datetime -> ISO para el payload. Las respuestas de la API no devuelven
+    objetos datetime crudos para que el frontal reciba texto estable."""
+    return moment.isoformat(sep=" ") if isinstance(moment, datetime.datetime) else None
+
+
+def load_routine_observations(cursor, user_id: str, routine_id: str,
+                              since: Optional[datetime.datetime] = None) -> List[datetime.datetime]:
+    """Historial de ocurrencias de una rutina, acotado por dueño.
+
+    La proyeccion `last_observed_at` de `user_daily_routines` deja de ser la fuente
+    de verdad: el historial es la fuente (ADR-0058 seccion 1).
+    """
+    if not routine_id or not user_id:
+        return []
+    sql = "SELECT observed_at FROM routine_observations WHERE routine_id = %s AND user_id = %s"
+    params: List[Any] = [routine_id, user_id]
+    if since is not None:
+        sql += " AND observed_at >= %s"
+        params.append(since)
+    sql += " ORDER BY observed_at ASC"
+    cursor.execute(sql, tuple(params))
+    return _routine_observed_at_values(cursor.fetchall() or [])
+
+
+def record_routine_observation(cursor, *, user_id: str, routine: Dict[str, Any],
+                               observed_at: datetime.datetime,
+                               window: Optional[Tuple[datetime.datetime, datetime.datetime]] = None,
+                               cycle: Optional[Tuple[datetime.datetime, datetime.datetime]] = None,
+                               existing_observations: Any = None,
+                               conversation_id: Optional[str] = None,
+                               declared_impediment: bool = False,
+                               evidence: str = "declared_in_conversation") -> Optional[Dict[str, Any]]:
+    """Registra UNA ocurrencia confirmada de la rutina. Devuelve la fila o None.
+
+    Guards (cada uno con su prueba en `RoutinePredictionTest`):
+      * sin dueño, sin rutina o sin momento no hay fila: una observación huérfana
+        contamina la tasa de otra persona.
+      * DEDUPE por ciclo: la misma rutina mencionada cinco veces en un día (o en la
+        misma semana si es `weekly`) cuenta UNA vez. Sin este guard, hablar mucho de
+        un habito vuelve a inflar la confianza, que es justo el defecto de issue #25.
+      * `fact_kind` guarda la expectativa que la observación SATISFISO (compliance),
+        ROMPIO por timing (shift) o no encontro (unanchored). El hecho autoritativo
+        se emite al cerrar la ventana en `routine_window_fact`; aquí queda el
+        veredicto del momento, para que la fila sea refutable por si sola.
+    """
+    routine_id = (routine or {}).get("id")
+    moment = _routine_as_naive_datetime(observed_at)
+    if not user_id or not routine_id or moment is None:
+        return None
+
+    if cycle is None:
+        anchor_day = datetime.datetime(moment.year, moment.month, moment.day)
+        cycle = routine_cycle_for_window(routine, (anchor_day, anchor_day))
+
+    if cycle is not None:
+        for previous in _routine_observed_at_values(existing_observations):
+            if cycle[0] <= previous < cycle[1]:
+                return None
+
+    if window is not None:
+        fact_kind = "compliance" if window[0] <= moment < window[1] else "shift"
+        overflow = _routine_window_shift_minutes(window, moment)
+    else:
+        fact_kind = "unanchored"
+        overflow = 0
+
+    observation_id = f"robs_{uuid.uuid4().hex[:8]}"
+    cursor.execute("""
+        INSERT INTO routine_observations (
+            id, user_id, routine_id, observed_at, source_conversation_id, evidence,
+            fact_kind, expected_window_start, expected_window_end, overflow_minutes,
+            declared_impediment
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE id = id
+    """, (
+        observation_id, user_id, routine_id, moment, conversation_id, evidence,
+        fact_kind,
+        window[0] if window else None,
+        window[1] if window else None,
+        overflow,
+        1 if declared_impediment else 0,
+    ))
+    return {
+        "id": observation_id,
+        "routineId": routine_id,
+        "observedAt": _routine_iso(moment),
+        "factKind": fact_kind,
+        "overflowMinutes": overflow,
+        "declaredImpediment": bool(declared_impediment),
+        "evidence": evidence,
+    }
+
+
+def insert_routine_anomaly(cursor, *, user_id: str, routine: Optional[Dict[str, Any]],
+                           fact: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Persiste el hecho de sorpresa como anomalía REFUTABLE. None si no procede.
+
+    Una anomalía es la ruptura de una expectativa, no un adjetivo. Los guards:
+      1. `compliance`, `pending` y `no_evidence` NUNCA generan anomalía.
+      2. sin `routine_id` no hay dedupe posible ni titular: se rechaza.
+      3. sin ventana esperada (inicio y fin) la fila no es refutable: se rechaza.
+         Este es el guard de `AnomalyExpectationTest`: prosa sola no es anomalía.
+      4. un desplazamiento sin la observación que la causó, o sin su ciclo, tampoco:
+         no se podria volver a comprobar el calculo.
+    El UNIQUE (routine_id, fact_kind, expected_start_at) + ON DUPLICATE hace el
+    camino idempotente: reevaluar la misma ventana cerrada no duplica la fila.
+    """
+    kind = (fact or {}).get("kind")
+    if kind not in _ROUTINE_ANOMALY_FACT_KINDS:
+        return None
+    routine_id = (routine or {}).get("id") or (fact or {}).get("routine_id")
+    if not routine_id or not user_id:
+        logger.warning("[Rutinas] hecho de sorpresa sin rutina/usuario: se descarta")
+        return None
+    expected_start = _routine_as_naive_datetime((fact or {}).get("window_start"))
+    expected_end = _routine_as_naive_datetime((fact or {}).get("window_end"))
+    if expected_start is None or expected_end is None:
+        logger.warning("[Rutinas] anomalía sin ventana esperada: no es refutable, no se inserta")
+        return None
+    observed_at = _routine_as_naive_datetime((fact or {}).get("observed_at"))
+    cycle_start = _routine_as_naive_datetime((fact or {}).get("cycle_start"))
+    cycle_end = _routine_as_naive_datetime((fact or {}).get("cycle_end"))
+    if kind == "shift" and (observed_at is None or cycle_start is None or cycle_end is None):
+        logger.warning("[Rutinas] desplazamiento sin observacion/ciclo: no se inserta")
+        return None
+
+    streak = int((fact or {}).get("omission_streak") or 0)
+    overflow = int((fact or {}).get("overflow_minutes") or 0)
+    severity = (
+        _ROUTINE_ANOMALY_SHIFT_SEVERITY if kind == "shift"
+        else _ROUTINE_ANOMALY_SEVERITY.get(max(1, min(3, streak)), "high")
+    )
+    # Digest legible para la pantalla; NO es una locución ni decide nada. El veredicto
+    # vive en fact_kind/expected_*/observed_at, que son lo que se puede refutar.
+    description = (
+        f"{'Ventana esperada sin evidencia' if kind == 'miss' else 'Rutina fuera de la ventana esperada'}: "
+        f"{_routine_iso(expected_start)}-{_routine_iso(expected_end)}; "
+        f"observada: {_routine_iso(observed_at) or 'sin evidencia'}; "
+        f"desborde {overflow} min; racha {streak}."
+    )
+    anomaly_id = f"anom_{uuid.uuid4().hex[:8]}"
+    cursor.execute("""
+        INSERT INTO routine_anomalies (
+            id, user_id, routine_id, anomaly_description, severity, fact_kind,
+            expected_start_at, expected_end_at, expected_cycle_start_at,
+            expected_cycle_end_at, observed_at, overflow_minutes, omission_streak
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE severity = VALUES(severity), omission_streak = VALUES(omission_streak)
+    """, (
+        anomaly_id, user_id, routine_id, description, severity, kind,
+        expected_start, expected_end, cycle_start, cycle_end, observed_at, overflow, streak,
+    ))
+    return {
+        "id": anomaly_id,
+        "routineId": routine_id,
+        "routine": (routine or {}).get("routine_name"),
+        "kind": kind,
+        "severity": severity,
+        "description": description,
+        "expected": {
+            "windowStart": _routine_iso(expected_start),
+            "windowEnd": _routine_iso(expected_end),
+            "cycleStart": _routine_iso(cycle_start),
+            "cycleEnd": _routine_iso(cycle_end),
+            "typicalTime": (routine or {}).get("typical_time_str"),
+            "anchor": (fact or {}).get("anchor"),
+            "frequencyRule": (fact or {}).get("frequency_rule"),
+        },
+        "observedAt": _routine_iso(observed_at),
+        "overflowMinutes": overflow,
+        "omissionStreak": streak,
+    }
+
+
+def evaluate_routine_surprise(cursor, user_id: str, *, now: Optional[datetime.datetime] = None,
+                              user_text: str = "", conversation_id: Optional[str] = None,
+                              lookback_days: int = _ROUTINE_LOOKBACK_DAYS) -> Dict[str, Any]:
+    """Bucle completo de sorpresa para las rutinas activas de un usuario.
+
+    Sustituye el bloque 8 de `analyze_and_consolidate_conversation`. Emite HECHOS
+    estructurados (`routines`, `anomalies`); el modelo frontal escribe las palabras.
+    Cero llamadas LLM y cero llamadas de red: solo SQL sobre filas ya existentes.
+    """
+    reference = _routine_as_naive_datetime(now) or _routine_now()
+    since = reference - datetime.timedelta(days=lookback_days + 7)
+    cursor.execute(
+        "SELECT * FROM user_daily_routines WHERE user_id = %s AND is_active = 1", (user_id,)
+    )
+    routines_payload = []
+    anomalies_payload = []
+    recorded = 0
+
+    for routine in cursor.fetchall() or []:
+        observations = load_routine_observations(cursor, user_id, routine.get("id"), since=since)
+        mentioned = routine_was_mentioned(routine, user_text)
+        impediments = _routine_declared_impediments(user_text) if mentioned else []
+        window = routine_window_containing(routine, reference, lookback_days=lookback_days) if mentioned else None
+        if mentioned:
+            cycle = (
+                routine_cycle_for_window(routine, window) if window
+                else routine_cycle_for_window(
+                    routine,
+                    (datetime.datetime(reference.year, reference.month, reference.day),
+                     datetime.datetime(reference.year, reference.month, reference.day))
+                )
+            )
+            inserted = record_routine_observation(
+                cursor, user_id=user_id, routine=routine, observed_at=reference,
+                window=window, cycle=cycle, existing_observations=observations,
+                conversation_id=conversation_id, declared_impediment=bool(impediments),
+            )
+            if inserted:
+                recorded += 1
+                observations = sorted(observations + [reference])
+
+        facts = evaluate_routine_prediction(
+            routine, observations, reference_time=reference, lookback_days=lookback_days
+        )
+        confidence = routine_confidence_from_facts(facts)
+        previous_confidence = routine.get("confidence_score")
+        try:
+            previous_confidence = float(previous_confidence) if previous_confidence is not None else None
+        except (TypeError, ValueError):
+            previous_confidence = None
+        confidence_changed = False
+        if confidence is not None and confidence != previous_confidence:
+            cursor.execute(
+                "UPDATE user_daily_routines SET confidence_score = %s WHERE id = %s AND user_id = %s",
+                (confidence, routine.get("id"), user_id),
+            )
+            confidence_changed = True
+
+        # `last_observed_at` pasa a ser proyeccion del último renglon del historial,
+        # nunca CURRENT_TIMESTAMP del request: hablar hoy no significa haberlo hecho.
+        if observations:
+            latest = max(observations)
+            stored = _routine_as_naive_datetime(routine.get("last_observed_at"))
+            if stored is None or latest > stored:
+                cursor.execute(
+                    "UPDATE user_daily_routines SET last_observed_at = %s WHERE id = %s AND user_id = %s",
+                    (latest, routine.get("id"), user_id),
+                )
+
+        evaluated = [f for f in facts if f["kind"] in _ROUTINE_FACT_POINTS]
+        for fact in facts:
+            anomaly = insert_routine_anomaly(cursor, user_id=user_id, routine=routine, fact=fact)
+            if anomaly:
+                anomalies_payload.append(anomaly)
+
+        routines_payload.append({
+            "routineId": routine.get("id"),
+            "name": routine.get("routine_name"),
+            "mentioned": bool(mentioned),
+            "declaredImpediments": impediments,
+            "observations": len(observations),
+            "firstObservedAt": _routine_iso(min(observations)) if observations else None,
+            "expectation": {
+                "windowStart": _routine_iso(window[0]) if window else None,
+                "windowEnd": _routine_iso(window[1]) if window else None,
+                "typicalTime": routine.get("typical_time_str"),
+                "anchor": routine_anchor(routine),
+                "frequencyRule": routine_frequency_rule(routine),
+                "openNow": bool(window),
+            },
+            "facts": [
+                {
+                    "kind": f["kind"],
+                    "windowStart": _routine_iso(f["window_start"]),
+                    "windowEnd": _routine_iso(f["window_end"]),
+                    "observedAt": _routine_iso(f["observed_at"]) if f.get("observed_at") else None,
+                    "overflowMinutes": f.get("overflow_minutes", 0),
+                    "omissionStreak": f.get("omission_streak", 0),
+                    "reason": f.get("reason", ""),
+                }
+                for f in facts
+            ],
+            "evaluatedFacts": len(evaluated),
+            "complianceRate": (
+                round(sum(_ROUTINE_FACT_POINTS[f["kind"]] for f in evaluated[-_ROUTINE_CONFIDENCE_FACTS:])
+                      / len(evaluated[-_ROUTINE_CONFIDENCE_FACTS:]), 2) if evaluated else None
+            ),
+            "confidence": confidence if confidence is not None else previous_confidence,
+            "confidenceEvidence": "observed" if confidence is not None else "no_evidence",
+            "confidenceChanged": confidence_changed,
+        })
+
+    return {
+        "routines": routines_payload,
+        "anomalies": anomalies_payload,
+        "observationsRecorded": recorded,
+        "referenceTime": _routine_iso(reference),
+    }
+
+
 def ensure_schema_migrations():
     """Garantiza de forma idempotente que las tablas y columnas necesarias existan."""
     try:
@@ -1028,6 +1930,41 @@ def ensure_schema_migrations():
         # dos literales de esta tabla podian divergir, que es justo el defecto de
         # schema-vs-migración que issue #20 corrigio para knowledge_nodes.
         cursor.execute(_KNOWLEDGE_EDGES_DDL)
+
+        # Issue #25 (ADR-0058): historial de ocurrencias de rutina. Con un solo
+        # `last_observed_at` no hay error de predicción posible, así que la tabla
+        # de observaciones es prerrequisito del camino, no un follow-up. Se ejecuta
+        # la MISMA constante de un solo literal (_ROUTINE_OBSERVATIONS_DDL) que
+        # documenta backend/init/01_schema.sql: issue #22 dejó KNOWLEDGE_EDGES
+        # declarado dos veces y ese duplicado es justo lo que hay que evitar aquí.
+        cursor.execute(_ROUTINE_OBSERVATIONS_DDL)
+
+        # Issue #25: `routine_anomalies` debe guardar la expectativa rota para ser
+        # refutable. Con solo `anomaly_description` (prosa) no se puede distinguir
+        # "no ocurrio" de "no lo supe registrar". Columnas + UNIQUE idempotentes.
+        for _anomaly_column, _anomaly_type in _ROUTINE_ANOMALY_COLUMNS.items():
+            cursor.execute("""
+                SELECT COUNT(*) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'routine_anomalies' AND COLUMN_NAME = %s
+            """, (DB_NAME, _anomaly_column))
+            if not cursor.fetchone()[0]:
+                cursor.execute(
+                    f"ALTER TABLE routine_anomalies ADD COLUMN {_anomaly_column} {_anomaly_type}"
+                )
+                print(f"[SchemaMigration] Columna '{_anomaly_column}' añadida a routine_anomalies.")
+        cursor.execute("""
+            SELECT COUNT(*) FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'routine_anomalies' AND INDEX_NAME = 'uq_anomaly_routine_fact'
+        """, (DB_NAME,))
+        if not cursor.fetchone()[0]:
+            try:
+                cursor.execute(f"ALTER TABLE routine_anomalies ADD UNIQUE INDEX {_ROUTINE_ANOMALY_UNIQUE_KEY}")
+                print("[SchemaMigration] UNIQUE uq_anomaly_routine_fact creado (anomalias idempotentes).")
+            except Exception as _guard_err:
+                # Unicas filas duplicadas si falla: la reevaluación de una ventana
+                # cerrada insertaria anomalias repetidas. Se avisa, no tumba el
+                # arranque: la sorpresa degrada a datos duplicados, no a indisponibilidad.
+                print(f"[SchemaMigration] Aviso UNIQUE routine_anomalies no aplicado: {_guard_err}")
 
         # Issue #20: el dedup de knowledge_nodes y su clave UNIQUE son el guard
         # de carrera de upsert_knowledge_node. Se aplican DESPUÉS de este bloque
@@ -1229,7 +2166,7 @@ def _find_canonical_node(cursor, user_id: str, name: str, entity_type: str) -> O
         # Llegamos con forma larga ("carmen gonzalez"): buscar el nodo "carmen".
         clause, param = "canonical_key = %s", token
     else:
-        # Llegamos con forma corta ("carmen"): buscar "carmen ..." (prefijo).
+        # Llegamos con forma corta ("carmen"): buscar "carmen ..." (prefija).
         clause, param = "canonical_key LIKE %s", f"{token} %"
 
     cursor.execute(f"""
@@ -2936,6 +3873,13 @@ def list_user_routine_anomalies(user_id: str):
         SELECT a.id, a.routine_id AS routineId, a.anomaly_description AS anomalyDescription,
                a.severity, a.is_acknowledged AS isAcknowledged,
                CAST(a.detected_at AS CHAR) AS detectedAt,
+               a.fact_kind AS factKind,
+               CAST(a.expected_start_at AS CHAR) AS expectedStartAt,
+               CAST(a.expected_end_at AS CHAR) AS expectedEndAt,
+               CAST(a.expected_cycle_start_at AS CHAR) AS expectedCycleStartAt,
+               CAST(a.expected_cycle_end_at AS CHAR) AS expectedCycleEndAt,
+               CAST(a.observed_at AS CHAR) AS observedAt,
+               a.overflow_minutes AS overflowMinutes, a.omission_streak AS omissionStreak,
                r.routine_name AS routineName
         FROM routine_anomalies a
         LEFT JOIN user_daily_routines r ON r.id = a.routine_id
@@ -3034,7 +3978,7 @@ Debes responder EXCLUSIVAMENTE un JSON válido con la siguiente estructura:
   ],
   "reminders_to_add": [
     {
-      "title": "Título del recordatorio si mencionó un compromiso futuro o toma médica",
+      "title": "Título del recordatorio si menciónó un compromiso futuro o toma médica",
       "time_str": "HH:mm o momento amigable",
       "category": "medication/family/health/hobby"
     }
@@ -3063,7 +4007,7 @@ INSTRUCCIONES CLAVE:
 3. Sintetiza la biografía (synthesized_bio) conectando lo aprendido en esta charla con lo que ya se sabía sin inventar nada.
 4. Si se compartieron anécdotas entrañables o preferencias clave, genera recuerdos (memories_to_add).
 5. Si conversaron en profundidad sobre un gusto o pasatiempo, genera una historia detallada (taste_stories_to_add) con un fragmento corto y la descripción completa.
-6. Si mencionó compromisos pendientes o tomas de salud, genera un recordatorio sugerido (reminders_to_add)."""
+6. Si menciónó compromisos pendientes o tomas de salud, genera un recordatorio sugerido (reminders_to_add)."""
 
     ai_resp = call_ai_engine(usr_prompt, sys_prompt, user_groq_key=groq_key)
     if ai_resp and isinstance(ai_resp, dict) and "contacts_insights" in ai_resp:
@@ -3393,37 +4337,25 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
                     "isCompleted": False
                 })
 
-        # 8. Análisis de Rutinas Diarias y Detección de Anomalías
-        cursor.execute("SELECT * FROM user_daily_routines WHERE user_id = %s AND is_active = 1", (user_id,))
-        existing_routines = cursor.fetchall()
-        routines_analyzed = []
-        anomalies_detected = []
-
-        for r in existing_routines:
-            r_name = r["routine_name"].lower()
-            keywords = [w for w in r_name.split() if len(w) > 4]
-            was_relevant = any(kw in user_text_combined for kw in keywords)
-            if was_relevant:
-                is_anomaly = any(neg in user_text_combined for neg in [
-                    "no pude", "no alcancé", "se me olvidó", "me dolió", "dolor",
-                    "mareada", "mareado", "cansada", "cansado", "malestar", "no salí"
-                ])
-                if is_anomaly:
-                    anom_id = f"anom_{uuid.uuid4().hex[:8]}"
-                    desc = f"Interrupción o molestia reportada en '{r['routine_name']}'."
-                    cursor.execute("""
-                        INSERT INTO routine_anomalies (id, user_id, routine_id, anomaly_description, severity)
-                        VALUES (%s, %s, %s, %s, 'medium')
-                    """, (anom_id, user_id, r["id"], desc))
-                    anomalies_detected.append({"id": anom_id, "routine": r["routine_name"], "description": desc})
-                else:
-                    new_conf = min(1.0, round(float(r["confidence_score"]) + 0.03, 2))
-                    cursor.execute("""
-                        UPDATE user_daily_routines
-                        SET confidence_score = %s, last_observed_at = CURRENT_TIMESTAMP
-                        WHERE id = %s
-                    """, (new_conf, r["id"]))
-                    routines_analyzed.append({"routineId": r["id"], "name": r["routine_name"], "confidence": new_conf})
+        # 8. Rutinas: error de predicción sobre ventanas esperadas (ADR-0058).
+        # ANTES de issue #25 este bloque leia una lista de literales de queja del
+        # texto y sumaba 0.03 de confianza por mencionar el habito: no había
+        # predicción ni comparacion con lo ocurrido. Ahora la confianza sale del
+        # historial de observaciones y del cierre de ventanas, y los literales de
+        # queja son dato declarado, jamás veredicto. Cero llamadas LLM nuevas.
+        # El bloque degrada en silencio (aviso) si la BD falla: la consolidacion de
+        # la conversación no puede depender de la sorpresa de rutinas.
+        try:
+            surprise = evaluate_routine_surprise(
+                cursor, user_id, now=_routine_now(),
+                user_text=user_text_combined, conversation_id=srv_id,
+            )
+            routines_analyzed = surprise["routines"]
+            anomalies_detected = surprise["anomalies"]
+        except Exception as e:
+            print(f"[Rutinas] Aviso al evaluar error de predicción de rutinas: {e}")
+            routines_analyzed = []
+            anomalies_detected = []
 
         # 9. Detección adicional de gustos positivos
         tastes_added = []
@@ -3593,7 +4525,7 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
 _RECALL_STOP_WORDS = {
     "el", "la", "los", "las", "un", "una", "de", "del", "a", "al", "en", "con",
     "por", "para", "que", "es", "fue", "como", "hace", "donde", "cual", "mi", "mis",
-    "tu", "tus", "su", "sus", "te", "acuerdas", "mencioné", "mencione", "dijo",
+    "tu", "tus", "su", "sus", "te", "acuerdas", "mencióné", "mencione", "dijo",
     "dije", "qué", "que", "cuál", "cual", "quién", "quien", "año", "pasado", "ayer",
     "sobre", "algo", "cierta", "cierto", "día", "dia", "hora"
 }
