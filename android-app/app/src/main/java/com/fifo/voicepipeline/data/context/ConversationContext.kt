@@ -243,10 +243,10 @@ class ConversationContext(
             3. Estés por afirmar, insinuar o sugerir algo sobre el pasado.
             4. El usuario corrija o dude de algo que dijiste.
             5. Haya una laguna o pida precisión sobre una charla anterior.
-            Si la búsqueda no devuelve evidencia, dilo con honestidad; nunca inventes.
             Si `context_status` es `fallback` (o `synthesis_engine` es `deterministic`) los datos
             son reales pero nadie los interpretó: cita solo lo explícito y no presentes como
             relación lo que el registro no afirma. Si `information_gaps` trae algo, di qué falta.
+            Si la búsqueda no devuelve evidencia, dilo con honestidad; nunca inventes.
         """.trimIndent()
     }
 }
