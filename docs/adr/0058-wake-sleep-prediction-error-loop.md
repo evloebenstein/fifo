@@ -1,4 +1,4 @@
-# ADR-0057: Bucle vigilia–sueño: sorpresa como error de predicción, consolidación offline y ranking epistémico
+# ADR-0058: Bucle vigilia–sueño: sorpresa como error de predicción, consolidación offline y ranking epistémico
 
 **Status:** Accepted
 
