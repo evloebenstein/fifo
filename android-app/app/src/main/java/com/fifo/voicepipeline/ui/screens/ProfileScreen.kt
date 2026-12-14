@@ -29,6 +29,8 @@ import com.fifo.voicepipeline.pipeline.session.VoiceIdentitySettings
 import com.fifo.voicepipeline.pipeline.session.VoiceProfile
 import com.fifo.voicepipeline.proactive.ProactiveIdeationSettings
 import com.fifo.voicepipeline.ui.components.FifoFace
+import com.fifo.voicepipeline.ui.components.openFifoAppSettings
+import com.fifo.voicepipeline.ui.copy.FifoMicPermissionCopy
 import com.fifo.voicepipeline.ui.state.ProfileStateHolder
 import com.fifo.voicepipeline.ui.state.fifoStateHolder
 import com.fifo.voicepipeline.ui.theme.FifoColors
@@ -74,7 +76,9 @@ fun ProfileScreen(
     var isEditProfileOpen by remember { mutableStateOf(false) }
     var isCreatePostOpen by remember { mutableStateOf(false) }
     var postToDelete by remember { mutableStateOf<UserSocialPost?>(null) }
-    var tasteToDelete by remember { mutableStateOf<FifoTasteStory?>(null) }
+    // Issue #36: quitar un gusto es reversible (Fifo lo vuelve a aprender de las charlas),
+    // así que el ✕ lo quita directo y deja una línea para devolverlo. Sin diálogo.
+    var tasteUndo by remember { mutableStateOf<FifoTasteStory?>(null) }
 
     // Proyección de solo lectura de los módulos de identidad, memoria y comunidad
     val profileState = fifoStateHolder { graph ->
@@ -840,15 +844,15 @@ fun ProfileScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            var showMicGuideInProfile by remember { mutableStateOf(false) }
-
+            // Micrófono continuo: una sola línea + acción directa a Ajustes (issue #36).
+            // El diálogo `BackgroundMicGuideDialog` se borró: repetía el onboarding.
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = Color(0xFFF0F9FF),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBAE6FD)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showMicGuideInProfile = true }
+                    .clickable { identityContext.openFifoAppSettings() }
             ) {
                 Row(
                     modifier = Modifier.padding(18.dp),
@@ -863,31 +867,34 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Micrófono Continuo 24/7 (Permitir siempre)",
-                            fontSize = 15.sp,
+                            text = FifoMicPermissionCopy.TITLE,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Configuración para que Fifo responda al decir 'Fifo' con la pantalla apagada o en otras apps.",
-                            fontSize = 12.sp,
-                            color = Color(0xFF0369A1),
-                            lineHeight = 16.sp
+                            text = FifoMicPermissionCopy.INSTRUCTION,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF0369A1)
                         )
                     }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = FifoMicPermissionCopy.OPEN_SETTINGS_ACTION,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0369A1),
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.widthIn(max = 96.dp)
+                    )
                     Icon(
                         imageVector = Icons.Default.ChevronRight,
                         contentDescription = null,
-                        tint = Color(0xFF0284C7)
+                        tint = Color(0xFF0284C7),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-            }
-
-            if (showMicGuideInProfile) {
-                com.fifo.voicepipeline.ui.components.BackgroundMicGuideDialog(
-                    onDismiss = { showMicGuideInProfile = false }
-                )
             }
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -1935,9 +1942,13 @@ fun ProfileScreen(
                                                 }
                                             }
 
-                                            // Botón para borrar gusto del perfil
+                                            // Botón para borrar gusto del perfil: acción
+                                            // directa + deshacer, sin confirmación (issue #36)
                                             IconButton(
-                                                onClick = { tasteToDelete = story },
+                                                onClick = {
+                                                    tasteStories = tasteStories.filter { it.id != story.id }
+                                                    tasteUndo = story
+                                                },
                                                 modifier = Modifier.size(36.dp)
                                             ) {
                                                 Icon(
@@ -2004,6 +2015,38 @@ fun ProfileScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        // Una línea de deshacer reemplaza al diálogo de confirmación (issue #36)
+                        tasteUndo?.let { removed ->
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFFF1F5F9))
+                                    .clickable {
+                                        tasteStories = listOf(removed) +
+                                            tasteStories.filter { it.id != removed.id }
+                                        tasteUndo = null
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Quitado: ${removed.title}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FifoColors.LightTextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Devolver",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0369A1)
+                                )
                             }
                         }
                     }
@@ -2440,8 +2483,8 @@ fun ProfileScreen(
             },
             text = {
                 Text(
-                    text = "Se borrarán todas las huellas de voz guardadas en este teléfono. " +
-                        "No se puede deshacer y Fifo dejará de reconocer esas voces.",
+                    text = "Se borran las huellas de voz de este teléfono.\n" +
+                        "Fifo dejará de reconocer esas voces y no se puede deshacer.",
                     color = FifoColors.LightTextSecondary
                 )
             },
@@ -2485,7 +2528,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
-                    text = "¿Deseas eliminar esta publicación de tu perfil y de Fifo Amigos?",
+                    text = "Se quita de tu perfil y de Fifo Amigos.\nNo se puede recuperar.",
                     color = FifoColors.LightTextSecondary
                 )
             },
@@ -2502,43 +2545,6 @@ fun ProfileScreen(
             },
             dismissButton = {
                 OutlinedButton(onClick = { postToDelete = null }) {
-                    Text("Cancelar")
-                }
-            }
-        )
-    }
-
-    // ── DIÁLOGO PARA CONFIRMAR ELIMINACIÓN DE GUSTO ───────────
-    if (tasteToDelete != null) {
-        val target = tasteToDelete!!
-        AlertDialog(
-            onDismissRequest = { tasteToDelete = null },
-            title = {
-                Text(
-                    text = "Eliminar gusto del perfil",
-                    fontWeight = FontWeight.Bold,
-                    color = FifoColors.NavyPrimary
-                )
-            },
-            text = {
-                Text(
-                    text = "¿Deseas quitar '${target.title}' de tus gustos curados en el perfil?",
-                    color = FifoColors.LightTextSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        tasteStories = tasteStories.filter { it.id != target.id }
-                        tasteToDelete = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
-                ) {
-                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { tasteToDelete = null }) {
                     Text("Cancelar")
                 }
             }

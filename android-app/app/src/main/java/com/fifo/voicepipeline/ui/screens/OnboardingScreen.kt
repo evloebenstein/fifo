@@ -29,8 +29,9 @@ import android.provider.Settings
 import com.fifo.voicepipeline.data.FifoContentFilter
 import com.fifo.voicepipeline.data.local.FifoDatabaseHelper
 import com.fifo.voicepipeline.service.FifoAccessibilityService
-import com.fifo.voicepipeline.ui.components.BackgroundMicGuideDialog
 import com.fifo.voicepipeline.ui.components.CallAssistantGuideDialog
+import com.fifo.voicepipeline.ui.components.openFifoAppSettings
+import com.fifo.voicepipeline.ui.copy.FifoMicPermissionCopy
 import com.fifo.voicepipeline.ui.components.FifoFace
 import com.fifo.voicepipeline.ui.components.GoogleIcon
 import com.fifo.voicepipeline.ui.components.GoogleSignInButton
@@ -86,7 +87,6 @@ fun OnboardingScreen(
         )
     }
     var showCallGuideDialogInSetup by remember { mutableStateOf(false) }
-    var showMicGuideDialogInSetup by remember { mutableStateOf(false) }
 
     // Datos recopilados en el Setup
     var fullName by remember {
@@ -1310,7 +1310,9 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // ── Tarjeta 1: Micrófono Continuo 24/7 (Permitir Siempre) ──
+            // ── Tarjeta 1: Micrófono Continuo 24/7 ──
+            // Única superficie donde se explica el permiso completo (issue #36).
+            // El diálogo guía se borró: repetía esta misma instrucción con otras palabras.
             Surface(
                 color = Color(0xFFF0F9FF),
                 shape = RoundedCornerShape(22.dp),
@@ -1328,25 +1330,17 @@ fun OnboardingScreen(
                             Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "1. Micrófono Continuo 24/7",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = FifoColors.NavyPrimary
-                            )
-                            Text(
-                                text = "CLAVE · Configurar en 'Permitir siempre'",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = FifoColors.BluePrimary
-                            )
-                        }
+                        Text(
+                            text = "1. ${FifoMicPermissionCopy.TITLE}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = FifoColors.NavyPrimary
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Para escucharte con la pantalla apagada o usando otras apps, Fifo necesita el micrófono en «Permitir siempre».",
+                        text = FifoMicPermissionCopy.INSTRUCTION,
                         style = MaterialTheme.typography.bodyMedium,
                         color = FifoColors.NavyPrimary,
                     )
@@ -1358,7 +1352,7 @@ fun OnboardingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Aviso para celulares Xiaomi / POCO: El sistema silencia el micrófono al salir de la app si no configuras «Permitir siempre» e «Inicio automático».",
+                            text = FifoMicPermissionCopy.XIAOMI_NOTICE,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF92400E),
                             modifier = Modifier.padding(8.dp)
@@ -1367,7 +1361,7 @@ fun OnboardingScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        onClick = { showMicGuideDialogInSetup = true },
+                        onClick = { context.openFifoAppSettings() },
                         colors = ButtonDefaults.buttonColors(containerColor = FifoColors.BluePrimary),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -1377,7 +1371,7 @@ fun OnboardingScreen(
                         Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Configurar Micrófono 'Permitir siempre' →",
+                            text = FifoMicPermissionCopy.OPEN_SETTINGS_ACTION,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
@@ -1651,12 +1645,6 @@ fun OnboardingScreen(
         if (showCallGuideDialogInSetup) {
             CallAssistantGuideDialog(
                 onDismiss = { showCallGuideDialogInSetup = false }
-            )
-        }
-
-        if (showMicGuideDialogInSetup) {
-            BackgroundMicGuideDialog(
-                onDismiss = { showMicGuideDialogInSetup = false }
             )
         }
     }
