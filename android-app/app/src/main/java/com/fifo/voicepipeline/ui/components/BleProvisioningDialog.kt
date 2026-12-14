@@ -101,23 +101,26 @@ fun BleProvisioningDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Estado del proceso
+                // Estado del proceso: una sola fila por etapa y un solo indicador (issue #36).
+                // `Scanning` sí tiene un fin conocido (BleProvisioner.SCAN_TIMEOUT_MS = 10 s),
+                // así que se anuncia con texto y plazo en lugar de rueda. `Connecting` y
+                // `Sending` esperan al ESP32 sin plazo: ahí el indicador es honesto.
                 when (provisioningState) {
-                    is ProvisioningState.Scanning -> {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = FifoColors.BlueAccent)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Buscando FIFO-ESP32 por Bluetooth...", fontSize = 12.sp, color = FifoColors.BlueAccent)
-                    }
-                    is ProvisioningState.Connecting -> {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = FifoColors.StatusProcessing)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Conectando al ESP32...", fontSize = 12.sp, color = FifoColors.StatusProcessing)
-                    }
-                    is ProvisioningState.Sending -> {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = FifoColors.StatusListening)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Enviando credenciales por Bluetooth...", fontSize = 12.sp, color = FifoColors.StatusListening)
-                    }
+                    is ProvisioningState.Scanning -> ProvisioningStage(
+                        label = "Buscando FIFO-ESP32 por Bluetooth (hasta 10 s)",
+                        color = FifoColors.BlueAccent,
+                        spinner = false
+                    )
+                    is ProvisioningState.Connecting -> ProvisioningStage(
+                        label = "Conectando al ESP32",
+                        color = FifoColors.StatusProcessing,
+                        spinner = true
+                    )
+                    is ProvisioningState.Sending -> ProvisioningStage(
+                        label = "Enviando credenciales por Bluetooth",
+                        color = FifoColors.StatusListening,
+                        spinner = true
+                    )
                     is ProvisioningState.Success -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = FifoColors.StatusListening, modifier = Modifier.size(16.dp))
@@ -166,5 +169,38 @@ fun BleProvisioningDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * Fila de etapa del aprovisionamiento: la etiqueta dice qué está pasando y la rueda solo
+ * aparece cuando el trabajo no tiene un fin conocido. Única llamada a
+ * `CircularProgressIndicator` del diálogo.
+ */
+@Composable
+private fun ProvisioningStage(
+    label: String,
+    color: Color,
+    spinner: Boolean
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (spinner) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = color,
+                strokeWidth = 2.dp
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = color,
+            textAlign = TextAlign.Center
+        )
     }
 }
