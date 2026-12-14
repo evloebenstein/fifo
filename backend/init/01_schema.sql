@@ -433,6 +433,12 @@ CREATE TABLE IF NOT EXISTS user_daily_routines (
 
 -- -----------------------------------------------------------------------------
 -- 2.13. Tabla: routine_anomalies (Desviaciones o Rupturas de Patrón)
+-- Issue #25 (ADR-0058): una anomalía es la RUPTURA DE UNA EXPECTATIVA, no un
+-- adjetivo. `anomaly_description` sigue existiendo como digesto legible, pero el
+-- veredicto vive en fact_kind + expected_* + observed_at: sin expectativa no hay
+-- anomalía refutable (insert_routine_anomaly se niega a insertar sin ventana).
+-- El UNIQUE (routine_id, fact_kind, expected_start_at) hace el camino idempotente.
+-- Estas columnas se aplican TAMBIÉN en ensure_schema_migrations() para DBs vivas.
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS routine_anomalies (
     id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -442,12 +448,56 @@ CREATE TABLE IF NOT EXISTS routine_anomalies (
     detected_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     severity VARCHAR(40) NOT NULL DEFAULT 'low' COMMENT 'low, medium, high',
     is_acknowledged TINYINT(1) NOT NULL DEFAULT 0,
+    fact_kind VARCHAR(20) NULL DEFAULT NULL COMMENT 'miss, shift (compliance y no_evidence nunca generan anomalía)',
+    expected_start_at DATETIME NULL DEFAULT NULL,
+    expected_end_at DATETIME NULL DEFAULT NULL,
+    expected_cycle_start_at DATETIME NULL DEFAULT NULL,
+    expected_cycle_end_at DATETIME NULL DEFAULT NULL,
+    observed_at DATETIME NULL DEFAULT NULL,
+    overflow_minutes INT NULL DEFAULT NULL,
+    omission_streak INT NULL DEFAULT NULL,
+    UNIQUE KEY uq_anomaly_routine_fact (routine_id, fact_kind, expected_start_at),
     CONSTRAINT fk_anomalies_user
         FOREIGN KEY (user_id) REFERENCES users(id)
         ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT fk_anomalies_routine
         FOREIGN KEY (routine_id) REFERENCES user_daily_routines(id)
         ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
+
+-- -----------------------------------------------------------------------------
+-- 2.13.1. Tabla: routine_observations (Historial de ocurrencias declaradas)
+-- Issue #25 (ADR-0058): con un único `last_observed_at` no existe error de
+-- predicción posible; hace falta un renglón por ocurrencia confirmada. La tabla
+-- se DECLARA UNA SOLA VEZ en Python (_ROUTINE_OBSERVATIONS_DDL en
+-- backend/api/main.py), que es la que ejecuta ensure_schema_migrations(); este
+-- bloque debe coincidir columna por columna (RoutinePredictionTest lo compara) y
+-- no admite un segundo CREATE en ninguno de los dos lados.
+-- HUECO CONOCIDO: `observed_at` registra lo que el usuario DECLARÓ, no lo que un
+-- sensor midió. `declared_impediment` es un dato del turno, nunca un veredicto.
+-- ON DELETE CASCADE con la rutina: borrar la rutina borra su historial local
+-- (el borrado remoto de conversaciones sigue sin existir, ADR-0049).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS routine_observations (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    routine_id VARCHAR(64) NOT NULL,
+    observed_at DATETIME NOT NULL,
+    source_conversation_id VARCHAR(64) NULL DEFAULT NULL,
+    evidence VARCHAR(32) NOT NULL DEFAULT 'declared_in_conversation',
+    fact_kind VARCHAR(20) NULL DEFAULT NULL,
+    expected_window_start DATETIME NULL DEFAULT NULL,
+    expected_window_end DATETIME NULL DEFAULT NULL,
+    overflow_minutes INT NULL DEFAULT NULL,
+    declared_impediment TINYINT(1) NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_routine_obs_conv (routine_id, source_conversation_id),
+    INDEX idx_routine_obs_routine_time (routine_id, observed_at),
+    INDEX idx_routine_obs_user (user_id),
+    CONSTRAINT fk_routine_obs_user FOREIGN KEY (user_id) REFERENCES users(id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_routine_obs_routine FOREIGN KEY (routine_id) REFERENCES user_daily_routines(id)
+        ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
 
 -- -----------------------------------------------------------------------------
