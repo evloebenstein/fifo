@@ -1,61 +1,117 @@
 package com.fifo.voicepipeline.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.LocationSearching
+import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.outlined.Air
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.fifo.voicepipeline.pipeline.PipelineState
+import com.fifo.voicepipeline.ui.components.CallBanner
+import com.fifo.voicepipeline.ui.components.FifoDeviceFinderDialog
 import com.fifo.voicepipeline.ui.components.FifoFace
-import com.fifo.voicepipeline.ui.model.FifoMemoryItem
-import com.fifo.voicepipeline.ui.model.PastConversationItem
 import com.fifo.voicepipeline.ui.state.VoiceUiStateHolder
 import com.fifo.voicepipeline.ui.state.fifoStateHolder
-import com.fifo.voicepipeline.ui.theme.FifoColors
+import com.fifo.voicepipeline.ui.theme.FifoSpacing
+import com.fifo.voicepipeline.ui.theme.FifoTheme
 
+/**
+ * Saludo cálido según la hora (costura pura, sin Android ni Compose).
+ * Solo el saludo: sin frases de relleno. La prueba `HomeGreetingTest` fija los
+ * límites de franja. El nombre real lo añade la pantalla.
+ */
+internal fun homeGreeting(hourOfDay: Int): String = when (hourOfDay) {
+    in 6..11 -> "Buenos días"
+    in 12..19 -> "Buenas tardes"
+    else -> "Buenas noches"
+}
+
+/**
+ * Inicio de Fifo (issue #19): una columna calmada con una sola acción principal
+ * dominante y divulgación progresiva (≤4 elementos por grupo).
+ *
+ * Grupos:
+ * - **Hablar**: saludo (solo nombre) + hero con una acción primaria (≥56dp) y
+ *   dos secundarias menores; banners de llamada/escucha de una línea.
+ * - **Hoy**: recordatorios reales (estado vacío honesto + siguiente paso) y la
+ *   respiración como una fila opcional.
+ * - **Recuerdos**: una sola entrada al diálogo de charlas y recuerdos (CRUD).
+ *
+ * Todo el color/tipografía/radio/espacio sale de los tokens del sistema de diseño
+ * (Material 3 + [FifoSpacing] + [FifoTheme.semantic]); resuelve en claro y oscuro. Los tamaños de componente (hero 56dp por PRODUCT, iconos 20/24dp, cara 72dp) son dp idiomáticos, no tokens.
+ * El silencio del micrófono vive en la hoja de voz (accesible desde la acción
+ * primaria), no aquí.
+ */
 @Composable
 fun HomeScreen(
     userName: String,
     onStartVoiceChat: () -> Unit,
     onOpenBreathingExercise: () -> Unit,
-    isMicMuted: Boolean = false,
-    onToggleMicMute: () -> Unit = {},
     isBleConnected: Boolean = false,
     onConnectBle: () -> Unit = {},
     onTalkFromPhone: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
-    var selectedMood by remember { mutableStateOf<String?>("Bien") }
-
     val voiceState = fifoStateHolder { graph ->
         VoiceUiStateHolder(
             memory = graph.memory,
             identity = graph.identity,
             telephony = graph.telephony,
-            listening = graph.listening
+            listening = graph.listening,
         )
     }
     val liveReminders by voiceState.reminders.collectAsState()
@@ -71,1006 +127,475 @@ fun HomeScreen(
 
     val conversations = liveConversations
     val memories = liveMemories
+    val darkTheme = isSystemInDarkTheme()
+    val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(FifoColors.LightBackground)
-            .padding(horizontal = 20.dp)
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
+            .padding(horizontal = FifoSpacing.lg, vertical = FifoSpacing.lg),
+        verticalArrangement = Arrangement.spacedBy(FifoSpacing.lg),
     ) {
-        Spacer(modifier = Modifier.height(24.dp))
+        // ── Grupo HABLAR: saludo (solo nombre, sin relleno) ───────────────
+        Text(
+            text = "${homeGreeting(hour)}, $userName",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
 
-        // ── Top Header: Saludo cálido y Accesos de Audio / Notificaciones ───
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val currentHour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
-            val (greetingWord, greetingSub) = when (currentHour) {
-                in 6..11 -> "Buenos días" to "Qué lindo comenzar la mañana juntos."
-                in 12..19 -> "Buenas tardes" to "Qué bueno tenerle por aquí esta tarde."
-                else -> "Buenas noches" to "Qué bueno acompañarle esta noche."
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$greetingWord, $userName",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FifoColors.LightTextPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = greetingSub,
-                    fontSize = 14.sp,
-                    color = FifoColors.LightTextSecondary
-                )
-            }
+        // Banner de llamada (compartido con la hoja de voz): una línea calmada.
+        CallBanner(
+            call = incomingCall,
+            onAnswer = { voiceState.answerCall() },
+            onHangup = { voiceState.hangupCall() },
+        )
 
-            // Botón notificaciones táctil grande (48dp)
-            Surface(
-                shape = CircleShape,
-                color = Color.White,
-                border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.LightCardBorder),
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.Notifications,
-                        contentDescription = "Notificaciones",
-                        tint = FifoColors.LightTextPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // ── BANNER DE LLAMADA ENTRANTE / EN CURSO TIPO ALEXA ─────────────
-        incomingCall?.let { call ->
-            if (call.isRinging) {
-                Surface(
-                    color = Color(0xFFFEF2F2),
-                    shape = RoundedCornerShape(24.dp),
-                    border = androidx.compose.foundation.BorderStroke(2.dp, Color(0xFFEF4444)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFEF4444),
-                                modifier = Modifier.size(46.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Call,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "¡Llamada de ${call.callerName}!",
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF991B1B)
-                                )
-                                Text(
-                                    text = "Diga 'Fifo contesta' o 'Fifo cuelga', o use los botones",
-                                    fontSize = 13.sp,
-                                    color = Color(0xFFB91C1C)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = { voiceState.answerCall() },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Default.PhoneInTalk, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Contestar", fontWeight = FontWeight.Bold, color = Color.White)
-                            }
-
-                            OutlinedButton(
-                                onClick = { voiceState.hangupCall() },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
-                                border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFFDC2626)),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Colgar", fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            } else {
-                // LLAMADA ACTIVA / EN CURSO
-                Surface(
-                    color = Color(0xFFF0FDF4),
-                    shape = RoundedCornerShape(24.dp),
-                    border = androidx.compose.foundation.BorderStroke(2.dp, Color(0xFF16A34A)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFF16A34A),
-                                modifier = Modifier.size(46.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.PhoneInTalk,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "En llamada con ${call.callerName}",
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF166534)
-                                )
-                                Text(
-                                    text = "Fifo escuchando · Diga 'Fifo cuelga' para terminar",
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF15803D)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Button(
-                            onClick = { voiceState.hangupCall() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                        ) {
-                            Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Colgar llamada", fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
-
-        // ── BANNER DE ESCUCHA CONTINUA ("Fifo sigue escuchando") ─────
+        // Banner de escucha continua: una línea calmada + Pausar real.
         if (isContinuousListening) {
             Surface(
-                color = Color(0xFFECFDF5),
-                shape = RoundedCornerShape(20.dp),
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF10B981)),
-                modifier = Modifier.fillMaxWidth()
+                color = FifoTheme.semantic.successContainer,
+                contentColor = FifoTheme.semantic.onSuccessContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = FifoSpacing.md, vertical = FifoSpacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
+                    Icon(
+                        imageVector = Icons.Default.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = FifoTheme.semantic.success,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(modifier = Modifier.width(FifoSpacing.sm))
+                    Text(
+                        text = "Puede hablar sin decir 'Fifo'.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoTheme.semantic.onSuccessContainer,
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFF10B981),
-                            modifier = Modifier.size(12.dp)
-                        ) {}
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Fifo sigue escuchando activamente",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF065F46)
-                            )
-                            Text(
-                                text = "Hable libremente sin decir 'Fifo'. Diga 'Fifo descansa' para pausar.",
-                                fontSize = 12.sp,
-                                color = Color(0xFF047857)
-                            )
-                        }
-                    }
-
+                    )
                     TextButton(
                         onClick = { voiceState.stopContinuousListening() },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = Modifier.height(FifoSpacing.minTouchTarget),
                     ) {
                         Text(
                             text = "Pausar",
-                            color = Color(0xFF047857),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            style = MaterialTheme.typography.labelLarge,
+                            color = FifoTheme.semantic.onSuccessContainer,
                         )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // ── HERO CARD: Premium redesign ───────────────────────────────────────
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(
-                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                        colors = listOf(
-                            if (isBleConnected) Color(0xFFD1F0E8) else Color(0xFFD6E8FA),
-                            if (isBleConnected) Color(0xFFEAFBF5) else Color(0xFFEBF4FF)
-                        )
-                    )
-                )
+        // Hero: una acción primaria dominante + dos secundarias menores.
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            shape = MaterialTheme.shapes.extraLarge,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
-                // Fila principal: Título y descripción a la izquierda, rostro de Fifo a la derecha
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Column(
+                modifier = Modifier.padding(FifoSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(FifoSpacing.md),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp)
+                        modifier = Modifier.weight(1f).padding(end = FifoSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(FifoSpacing.xs),
                     ) {
                         Text(
-                            text = if (isBleConnected) "Tu Fifo está listo" else "Prende a tu Fifo",
-                            fontSize = 25.sp,
-                            lineHeight = 30.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = FifoColors.NavyPrimary
+                            text = if (isBleConnected) "Su Fifo está listo" else "Encienda su Fifo",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
                         Text(
-                            text = if (isBleConnected)
-                                "Dile 'Fifo' cuando quieras hablar, o toca el botón de abajo."
-                            else
-                                "Enciende el robot y toca el botón para que Fifo te acompañe hoy.",
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            color = FifoColors.NavyPrimary.copy(alpha = 0.75f)
+                            text = if (isBleConnected) {
+                                "Diga 'Fifo' cuando quiera hablar, o toque el botón."
+                            } else {
+                                "Encienda el robot y toque el botón para conversar."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
-
-                    // Fifo face a la derecha
                     FifoFace(
-                        size = 76.dp,
-                        isDarkTheme = false,
-                        state = if (!isBleConnected) PipelineState.DISCONNECTED else PipelineState.IDLE
+                        size = 72.dp,
+                        isDarkTheme = darkTheme,
+                        state = if (!isBleConnected) PipelineState.DISCONNECTED else PipelineState.IDLE,
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // BOTÓN PRINCIPAL — grande, accesible, premium
+                // Acción principal: grande (≥56dp), llena, a la altura del pulgar.
                 Button(
                     onClick = if (!isBleConnected) onConnectBle else onStartVoiceChat,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = MaterialTheme.shapes.large,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = FifoColors.NavyPrimary,
-                        contentColor = Color.White
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
                     ),
-                    elevation = ButtonDefaults.buttonElevation(
-                        defaultElevation = 4.dp,
-                        pressedElevation = 2.dp
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(60.dp)
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) {
-                    if (!isBleConnected) {
-                        Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(22.dp))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Conectar con Fifo",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.3.sp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.RecordVoiceOver,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Hablar con Fifo",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.3.sp
-                        )
-                    }
+                    Icon(
+                        imageVector = if (!isBleConnected) Icons.Default.Bluetooth else Icons.Default.RecordVoiceOver,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(modifier = Modifier.width(FifoSpacing.sm))
+                    Text(
+                        text = if (!isBleConnected) "Conectar con Fifo" else "Hablar con Fifo",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                 }
 
-                // ACCIÓN SECUNDARIA — solo cuando no está conectado
+                // Secundarias (solo sin conectar): menores, mismo acento de marca.
                 if (!isBleConnected) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    OutlinedButton(
+                        onClick = onTalkFromPhone,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(FifoSpacing.minTouchTarget),
                     ) {
-                        // Hablar por celular
-                        OutlinedButton(
-                            onClick = onTalkFromPhone,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = FifoColors.NavyPrimary
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.2.dp, FifoColors.NavyPrimary.copy(alpha = 0.35f)
-                            ),
-                            modifier = Modifier.weight(1f).height(50.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhoneAndroid,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = FifoColors.NavyPrimary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Por celular",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        // Dónde está
-                        OutlinedButton(
-                            onClick = { isFinderOpen = true },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFFD97706)
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.2.dp, Color(0xFFD97706).copy(alpha = 0.50f)
-                            ),
-                            modifier = Modifier.weight(1f).height(50.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.LocationSearching,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = Color(0xFFD97706)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "¿Dónde está?",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFD97706)
-                            )
-                        }
+                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(FifoSpacing.sm))
+                        Text("Por celular", style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = { isFinderOpen = true },
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(FifoSpacing.minTouchTarget),
+                    ) {
+                        Icon(Icons.Default.LocationSearching, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(FifoSpacing.sm))
+                        Text("¿Dónde está?", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(26.dp))
-
-        // ── "¿Cómo se siente hoy?" (Selector de estado de ánimo holgado) ───
+        // ── Grupo HOY: recordatorios reales + respiración opcional ────────
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "¿Cómo se siente hoy?",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = FifoColors.LightTextPrimary
-            )
-            Text(
-                text = "Su momento",
-                fontSize = 13.sp,
-                color = FifoColors.LightTextMuted
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val moods = listOf(
-                Pair("Bien", "Bien"),
-                Pair("Regular", "Más o menos"),
-                Pair("Bajo", "No muy bien")
-            )
-
-            moods.forEach { (id, label) ->
-                val isSelected = selectedMood == id
-                Surface(
-                    onClick = { selectedMood = id },
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (isSelected) FifoColors.BlueSoftPill else Color.White,
-                    border = androidx.compose.foundation.BorderStroke(
-                        if (isSelected) 2.dp else 1.dp,
-                        if (isSelected) FifoColors.NavyPrimary else FifoColors.LightCardBorder
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 84.dp)
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp)
-                    ) {
-                        MoodFaceIcon(moodId = id, isSelected = isSelected)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) FifoColors.NavyPrimary else FifoColors.LightTextPrimary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Sea como sea, está muy bien sentirlo. Aquí estoy para acompañarle.",
-            fontSize = 13.sp,
-            color = FifoColors.LightTextSecondary
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ── Tarjeta de Respiración: "Baja el ritmo" ───
-        Surface(
-            onClick = onOpenBreathingExercise,
-            shape = RoundedCornerShape(22.dp),
-            color = Color.White,
-            border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.LightCardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = FifoColors.BlueSoftPill,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Air,
-                            contentDescription = null,
-                            tint = FifoColors.NavyPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(16.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Baja el ritmo",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FifoColors.LightTextPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "2 minutos de respiración guiada para relajarse",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary
-                    )
-                }
-
-                Icon(
-                    imageVector = Icons.Default.ChevronRight,
-                    contentDescription = "Abrir ejercicio de respiración",
-                    tint = FifoColors.LightTextMuted,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(26.dp))
-
-        // ── Sección Recordatorios (badge "3 hoy") ───
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Recordatorios de Fifo",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = FifoColors.LightTextPrimary
+                text = "Recordatorios",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
             )
             Surface(
-                color = FifoColors.BlueSoftPill,
-                shape = RoundedCornerShape(12.dp)
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = MaterialTheme.shapes.extraSmall,
             ) {
                 Text(
                     text = "${liveReminders.count { !it.isCompleted }} activos",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FifoColors.NavyPrimary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = FifoSpacing.sm, vertical = FifoSpacing.xs),
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (liveReminders.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.LightCardBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No tienes recordatorios pendientes para hoy. Pídele a Fifo: 'Recuérdame tomar mi medicina'.",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            } else {
-                liveReminders.forEach { item ->
-                    val icon = when (item.category) {
-                        "medication" -> Icons.Default.Favorite
-                        "family" -> Icons.Default.Phone
-                        "health" -> Icons.Outlined.Air
-                        "sport" -> Icons.Default.FitnessCenter
-                        else -> Icons.Outlined.Schedule
-                    }
-                    ReminderItem(
-                        icon = icon,
-                        title = item.title,
-                        subtitle = "${item.timeStr} hrs · ${item.createdAt}",
-                        badgeText = if (item.isCompleted) "Listo" else "Pendiente"
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(26.dp))
-
-        // ── Sección: Charlas y Recuerdos con Fifo ───
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = FifoColors.HeroBlueCard.copy(alpha = 0.55f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.HeroBlueBorder),
-            modifier = Modifier.fillMaxWidth()
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FifoFace(size = 42.dp, isDarkTheme = false)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Charlas y Recuerdos",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FifoColors.NavyPrimary
-                            )
-                            Text(
-                                text = "Planes, gustos y notas de Fifo",
-                                fontSize = 13.sp,
-                                color = FifoColors.LightTextSecondary
-                            )
+            Column(
+                modifier = Modifier.padding(FifoSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(FifoSpacing.sm),
+            ) {
+                if (liveReminders.isEmpty()) {
+                    Text(
+                        text = "Sin recordatorios pendientes. Pídale a Fifo: 'Recuérdame tomar mi medicina'.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    liveReminders.forEach { item ->
+                        val icon = when (item.category) {
+                            "medication" -> Icons.Default.Favorite
+                            "family" -> Icons.Default.Phone
+                            "health" -> Icons.Outlined.Air
+                            "sport" -> Icons.Default.FitnessCenter
+                            else -> Icons.Outlined.Schedule
                         }
-                    }
-
-                    val memoryCount = memories.size
-                    Surface(
-                        color = Color.White,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = "$memoryCount ${if (memoryCount == 1) "recuerdo" else "recuerdos"}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = FifoColors.NavyPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ReminderRow(
+                            icon = icon,
+                            title = item.title,
+                            subtitle = "${item.timeStr} hrs · ${item.createdAt}",
+                            completed = item.isCompleted,
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (memories.isEmpty()) {
-                    Text(
-                        text = "Conversa con Fifo para que recuerde tus rutinas, planes de entrenamiento (como Jiu-Jitsu) o proyectos sin tener que repetirlos.",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 18.sp
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        memories.take(3).forEach { mem ->
-                            Row(verticalAlignment = Alignment.Top) {
-                                MemoryVectorIcon(
-                                    tagOrEmoji = mem.emoji.ifBlank { mem.title },
-                                    modifier = Modifier.size(20.dp),
-                                    tint = FifoColors.NavyPrimary
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = mem.title,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = FifoColors.LightTextPrimary
-                                    )
-                                    Text(
-                                        text = mem.detail,
-                                        fontSize = 12.sp,
-                                        color = FifoColors.LightTextSecondary,
-                                        maxLines = 2,
-                                        lineHeight = 16.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Button(
-                    onClick = { isConversationsSheetOpen = true },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = FifoColors.NavyPrimary,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Ver charlas y recuerdos con Fifo", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                }
             }
         }
 
-        Spacer(modifier = Modifier.height(100.dp))
+        // Respiración: una fila opcional, duración honesta (sin minutos inventados).
+        Surface(
+            onClick = onOpenBreathingExercise,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(FifoSpacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Air,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(modifier = Modifier.width(FifoSpacing.md))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Baje el ritmo",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Respiración guiada para relajarse, a su ritmo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Abrir ejercicio de respiración",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+
+        // ── Grupo RECUERDOS: una sola entrada al diálogo (CRUD completo) ──
+        Surface(
+            onClick = { isConversationsSheetOpen = true },
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(FifoSpacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.BookmarkBorder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(modifier = Modifier.width(FifoSpacing.md))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Charlas y recuerdos",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "${memories.size} ${if (memories.size == 1) "recuerdo" else "recuerdos"} · " +
+                            "${conversations.size} ${if (conversations.size == 1) "charla" else "charlas"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Ver charlas y recuerdos",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
     }
 
     // ══════════════════════════════════════════════════════════
-    // ── DIÁLOGO COMPLETO DE CHARLAS Y RECUERDOS CON FIFO ───────
+    // ── DIÁLOGO DE CHARLAS Y RECUERDOS (CRUD real, una sola fuente) ──
     // ══════════════════════════════════════════════════════════
     if (isConversationsSheetOpen) {
         Dialog(onDismissRequest = { isConversationsSheetOpen = false }) {
             Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = Color.White,
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.85f)
-                    .padding(vertical = 16.dp)
+                    .padding(vertical = FifoSpacing.md),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp)
-                ) {
-                    // Cabecera con botón de cerrar accesible
+                Column(modifier = Modifier.fillMaxSize().padding(FifoSpacing.lg)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Charlas y Recuerdos",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FifoColors.NavyPrimary
+                                text = "Charlas y recuerdos",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Tu historial de confianza con Fifo",
-                                fontSize = 12.sp,
-                                color = FifoColors.LightTextSecondary
+                                text = "Su historial con Fifo",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         IconButton(
                             onClick = { isConversationsSheetOpen = false },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(FifoSpacing.minTouchTarget),
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = FifoColors.NavyPrimary)
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cerrar",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(FifoSpacing.md))
 
-                    // Selector de Pestañas (Charlas vs Recuerdos)
+                    // Pestañas Charlas / Recuerdos (tonales, sin sombra decorativa).
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFF1F5F9), RoundedCornerShape(14.dp))
-                            .padding(4.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.small)
+                            .padding(FifoSpacing.xs),
                     ) {
-                        Surface(
+                        HistoryTab(
+                            label = "Charlas (${conversations.size})",
+                            selected = selectedHistoryTab == 0,
                             onClick = { selectedHistoryTab = 0 },
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (selectedHistoryTab == 0) Color.White else Color.Transparent,
-                            shadowElevation = if (selectedHistoryTab == 0) 2.dp else 0.dp,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Charlas (${conversations.size})",
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selectedHistoryTab == 0) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selectedHistoryTab == 0) FifoColors.NavyPrimary else FifoColors.LightTextSecondary
-                                )
-                            }
-                        }
-
-                        Surface(
+                            modifier = Modifier.weight(1f),
+                        )
+                        HistoryTab(
+                            label = "Recuerdos (${memories.size})",
+                            selected = selectedHistoryTab == 1,
                             onClick = { selectedHistoryTab = 1 },
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (selectedHistoryTab == 1) Color.White else Color.Transparent,
-                            shadowElevation = if (selectedHistoryTab == 1) 2.dp else 0.dp,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Recuerdos (${memories.size})",
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selectedHistoryTab == 1) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selectedHistoryTab == 1) FifoColors.NavyPrimary else FifoColors.LightTextSecondary
-                                )
-                            }
-                        }
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(FifoSpacing.md))
 
-                    // Contenido según pestaña
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(FifoSpacing.md),
                     ) {
                         if (selectedHistoryTab == 0) {
-                            // ── PESTAÑA: CHARLAS PASADAS ───
                             if (conversations.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 32.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "No tienes charlas guardadas aún.",
-                                        fontSize = 14.sp,
-                                        color = FifoColors.LightTextMuted
-                                    )
-                                }
+                                Text(
+                                    text = "No tiene charlas guardadas. Converse con Fifo y se guardarán aquí.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             } else {
                                 conversations.forEach { conv ->
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = Color(0xFFF8FAFC),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(14.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.Top
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = conv.title,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = FifoColors.LightTextPrimary
-                                                    )
-                                                    Text(
-                                                        text = "${conv.date} · ${conv.duration}",
-                                                        fontSize = 11.sp,
-                                                        color = FifoColors.BlueAccentDark
-                                                    )
-                                                }
-
-                                                // Botón accesible para borrar charla
-                                                IconButton(
-                                                    onClick = { voiceState.removeConversation(conv.id) },
-                                                    modifier = Modifier.size(32.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.DeleteOutline,
-                                                        contentDescription = "Borrar esta charla",
-                                                        tint = Color(0xFFDC2626),
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            Spacer(modifier = Modifier.height(8.dp))
-
-                                            Text(
-                                                text = conv.summary,
-                                                fontSize = 12.sp,
-                                                lineHeight = 17.sp,
-                                                color = FifoColors.LightTextSecondary
-                                            )
-
-                                            Spacer(modifier = Modifier.height(6.dp))
-
-                                            Surface(
-                                                color = Color.White,
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFCBD5E1))
-                                            ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(FifoSpacing.xs)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.Top,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = conv.tag,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = FifoColors.LightTextSecondary,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    text = conv.title,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = "${conv.date} · ${conv.duration}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { voiceState.removeConversation(conv.id) },
+                                                modifier = Modifier.size(FifoSpacing.minTouchTarget),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = "Borrar esta charla",
+                                                    tint = MaterialTheme.colorScheme.error,
                                                 )
                                             }
                                         }
+                                        Text(
+                                            text = conv.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = conv.tag,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
                         } else {
-                            // ── PESTAÑA: RECUERDOS DE FIFO ───
-                            // Botón para añadir recuerdo
-                            Surface(
+                            OutlinedButton(
                                 onClick = { isAddMemoryOpen = true },
-                                shape = RoundedCornerShape(14.dp),
-                                color = FifoColors.BlueSoftPill,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.NavyPrimary.copy(alpha = 0.3f)),
-                                modifier = Modifier.fillMaxWidth()
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth().height(FifoSpacing.minTouchTarget),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = null,
-                                        tint = FifoColors.NavyPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "+ Añadir un recuerdo para Fifo",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = FifoColors.NavyPrimary
-                                    )
-                                }
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(FifoSpacing.sm))
+                                Text("Añadir un recuerdo", style = MaterialTheme.typography.labelLarge)
                             }
 
                             if (memories.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 32.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Fifo aún no tiene recuerdos guardados.",
-                                        fontSize = 14.sp,
-                                        color = FifoColors.LightTextMuted
-                                    )
-                                }
+                                Text(
+                                    text = "Fifo aún no tiene recuerdos. Añada uno o converse con Fifo.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             } else {
                                 memories.forEach { mem ->
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = Color(0xFFF8FAFC),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            MemoryVectorIcon(
-                                                tagOrEmoji = mem.emoji.ifBlank { mem.title },
-                                                modifier = Modifier.size(22.dp),
-                                                tint = FifoColors.NavyPrimary
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        MemoryVectorIcon(
+                                            tagOrEmoji = mem.emoji.ifBlank { mem.title },
+                                            modifier = Modifier.size(24.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(modifier = Modifier.width(FifoSpacing.sm))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = mem.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                             )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = mem.title,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = FifoColors.LightTextPrimary
-                                                )
-                                                Spacer(modifier = Modifier.height(3.dp))
-                                                Text(
-                                                    text = mem.detail,
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 17.sp,
-                                                    color = FifoColors.LightTextSecondary
-                                                )
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Text(
-                                                    text = mem.learnedDate,
-                                                    fontSize = 10.sp,
-                                                    color = FifoColors.LightTextMuted
-                                                )
-                                            }
-
-                                            // Botón accesible para borrar recuerdo
-                                            IconButton(
-                                                onClick = { voiceState.removeMemory(mem.id) },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = "Borrar recuerdo",
-                                                    tint = Color(0xFFDC2626),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
+                                            Text(
+                                                text = mem.detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = mem.learnedDate,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { voiceState.removeMemory(mem.id) },
+                                            modifier = Modifier.size(FifoSpacing.minTouchTarget),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "Borrar recuerdo",
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
                                         }
                                     }
                                 }
@@ -1083,7 +608,7 @@ fun HomeScreen(
     }
 
     // ══════════════════════════════════════════════════════════
-    // ── DIÁLOGO PARA AÑADIR UN RECUERDO (Con botón salir/cancelar)
+    // ── DIÁLOGO PARA AÑADIR UN RECUERDO (addMemory real) ───────
     // ══════════════════════════════════════════════════════════
     if (isAddMemoryOpen) {
         var newTitle by remember { mutableStateOf("") }
@@ -1091,107 +616,106 @@ fun HomeScreen(
 
         Dialog(onDismissRequest = { isAddMemoryOpen = false }) {
             Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = Color.White,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 16.dp)
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().padding(vertical = FifoSpacing.md),
             ) {
-                Column(modifier = Modifier.padding(22.dp)) {
-                    // Cabecera con título y botón de salir claramente visible
+                Column(
+                    modifier = Modifier.padding(FifoSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(FifoSpacing.md),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Nuevo recuerdo para Fifo",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = FifoColors.NavyPrimary
+                            text = "Nuevo recuerdo",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         IconButton(
                             onClick = { isAddMemoryOpen = false },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(FifoSpacing.minTouchTarget),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Salir sin guardar",
-                                tint = FifoColors.NavyPrimary
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Fifo recordará este dato para personalizar sus conversaciones contigo.",
-                        fontSize = 12.sp,
-                        color = FifoColors.LightTextSecondary
+                        text = "Fifo guardará este dato para sus conversaciones.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(FifoSpacing.xs)) {
+                        Text(
+                            text = "Título del recuerdo",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        OutlinedTextField(
+                            value = newTitle,
+                            onValueChange = { newTitle = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
 
-                    Text("Título del recuerdo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = newTitle,
-                        onValueChange = { newTitle = it },
-                        placeholder = { Text("Ej: Cumpleaños de mi nieto Mateo", fontSize = 13.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(FifoSpacing.xs)) {
+                        Text(
+                            text = "Detalle (opcional)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        OutlinedTextField(
+                            value = newDetail,
+                            onValueChange = { newDetail = it },
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().height(120.dp),
+                        )
+                    }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text("Detalle o anécdota", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = newDetail,
-                        onValueChange = { newDetail = it },
-                        placeholder = { Text("Ej: Es en mayo y le gustan los libros sobre planetas.", fontSize = 13.sp) },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(100.dp)
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    // Botones de acción: Cancelar / Salir y Guardar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(FifoSpacing.touchTargetGap),
                     ) {
                         OutlinedButton(
                             onClick = { isAddMemoryOpen = false },
-                            shape = RoundedCornerShape(16.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFFCBD5E1)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.weight(1f).height(FifoSpacing.minTouchTarget),
                         ) {
-                            Text("Cancelar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextSecondary)
+                            Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                         }
-
                         Button(
                             onClick = {
                                 if (newTitle.isNotBlank()) {
                                     voiceState.addMemory(
                                         emoji = "idea",
                                         title = newTitle.trim(),
-                                        detail = newDetail.trim().ifEmpty { newTitle.trim() }
+                                        detail = newDetail.trim().ifEmpty { newTitle.trim() },
                                     )
                                     isAddMemoryOpen = false
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FifoColors.NavyPrimary),
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(50.dp)
+                            shape = MaterialTheme.shapes.small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            modifier = Modifier.weight(1f).height(FifoSpacing.minTouchTarget),
                         ) {
-                            Text("Guardar recuerdo", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Guardar", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -1199,216 +723,107 @@ fun HomeScreen(
         }
     }
 
-    // Modal para encontrar y rastrear al robot Fifo
+    // Buscador del robot Fifo (diálogo real, sin cambios).
     if (isFinderOpen) {
-        com.fifo.voicepipeline.ui.components.FifoDeviceFinderDialog(
+        FifoDeviceFinderDialog(
             onDismiss = { isFinderOpen = false },
             onScanBle = {
                 isFinderOpen = false
                 onStartVoiceChat()
-            }
+            },
         )
     }
 }
 
+/** Pestaña tonal del historial (sin sombra decorativa). */
 @Composable
-fun ReminderItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    badgeText: String
+private fun HistoryTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.LightCardBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
+        onClick = onClick,
+        shape = MaterialTheme.shapes.extraSmall,
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = modifier,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(vertical = FifoSpacing.sm),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = FifoColors.BlueSoftPill,
-                modifier = Modifier.size(42.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = FifoColors.NavyPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = FifoColors.LightTextPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 13.sp,
-                    color = FifoColors.LightTextSecondary
-                )
-            }
-
-            Surface(
-                color = Color(0xFFF1F5F9),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text(
-                    text = badgeText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = FifoColors.LightTextSecondary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
         }
     }
 }
 
-/**
- * Icono vectorial armónico y sereno para el selector de estado de ánimo.
- * Evita emojis crudos del sistema y mantiene coherencia de trazo y paleta terapéutica.
- */
+/** Fila de recordatorio plana (sin tarjeta anidada): icono + texto + estado. */
 @Composable
-private fun MoodFaceIcon(
-    moodId: String,
-    isSelected: Boolean,
-    modifier: Modifier = Modifier
+private fun ReminderRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    completed: Boolean,
 ) {
-    val accentColor = when (moodId) {
-        "Bien" -> if (isSelected) Color(0xFF0F766E) else Color(0xFF0D9488)
-        "Regular" -> if (isSelected) Color(0xFFB45309) else Color(0xFFD97706)
-        else -> if (isSelected) Color(0xFF4338CA) else Color(0xFF6366F1)
-    }
-    val circleBg = when (moodId) {
-        "Bien" -> if (isSelected) Color(0xFFCCFBF1) else Color(0xFFF0FDFA)
-        "Regular" -> if (isSelected) Color(0xFFFEF3C7) else Color(0xFFFFFBEB)
-        else -> if (isSelected) Color(0xFFE0E7FF) else Color(0xFFEEF2FF)
-    }
-    val circleBorder = when (moodId) {
-        "Bien" -> if (isSelected) Color(0xFF5EEAD4) else Color(0xFFCCFBF1)
-        "Regular" -> if (isSelected) Color(0xFFFCD34D) else Color(0xFFFEF3C7)
-        else -> if (isSelected) Color(0xFFA5B4FC) else Color(0xFFE0E7FF)
-    }
-
-    Box(
-        modifier = modifier
-            .size(38.dp)
-            .background(circleBg, CircleShape)
-            .border(1.dp, circleBorder, CircleShape),
-        contentAlignment = Alignment.Center
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(modifier = Modifier.size(26.dp)) {
-            val w = size.width
-            val h = size.height
-            val strokeW = 2.3.dp.toPx()
-
-            when (moodId) {
-                "Bien" -> {
-                    // Ojos felices curvados ^  ^
-                    drawArc(
-                        color = accentColor,
-                        startAngle = 180f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(w * 0.18f, h * 0.28f),
-                        size = Size(w * 0.26f, h * 0.22f),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = accentColor,
-                        startAngle = 180f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(w * 0.56f, h * 0.28f),
-                        size = Size(w * 0.26f, h * 0.22f),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                    // Sonrisa amplia y acogedora
-                    drawArc(
-                        color = accentColor,
-                        startAngle = 20f,
-                        sweepAngle = 140f,
-                        useCenter = false,
-                        topLeft = Offset(w * 0.24f, h * 0.38f),
-                        size = Size(w * 0.52f, h * 0.42f),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                }
-                "Regular" -> {
-                    // Ojos redondos tranquilos
-                    drawCircle(
-                        color = accentColor,
-                        radius = 2.4.dp.toPx(),
-                        center = Offset(w * 0.32f, h * 0.38f)
-                    )
-                    drawCircle(
-                        color = accentColor,
-                        radius = 2.4.dp.toPx(),
-                        center = Offset(w * 0.68f, h * 0.38f)
-                    )
-                    // Boca recta calmada
-                    drawLine(
-                        color = accentColor,
-                        start = Offset(w * 0.30f, h * 0.64f),
-                        end = Offset(w * 0.70f, h * 0.64f),
-                        strokeWidth = strokeW,
-                        cap = StrokeCap.Round
-                    )
-                }
-                else -> {
-                    // "Bajo": Ojos tiernos con cuidado y boca suavemente empática
-                    drawCircle(
-                        color = accentColor,
-                        radius = 2.4.dp.toPx(),
-                        center = Offset(w * 0.32f, h * 0.40f)
-                    )
-                    drawCircle(
-                        color = accentColor,
-                        radius = 2.4.dp.toPx(),
-                        center = Offset(w * 0.68f, h * 0.40f)
-                    )
-                    // Arco suave y empático pidiendo compañía
-                    drawArc(
-                        color = accentColor,
-                        startAngle = 200f,
-                        sweepAngle = 140f,
-                        useCenter = false,
-                        topLeft = Offset(w * 0.26f, h * 0.58f),
-                        size = Size(w * 0.48f, h * 0.30f),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                }
-            }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(modifier = Modifier.width(FifoSpacing.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+        Spacer(modifier = Modifier.width(FifoSpacing.sm))
+        Text(
+            text = if (completed) "Listo" else "Pendiente",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (completed) {
+                FifoTheme.semantic.success
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
     }
 }
 
 /**
  * Icono vectorial accesible para recuerdos en lugar de emojis de sistema.
+ * (El residuo de copy fabricado de artes marciales se eliminó en issue #19.)
  */
 @Composable
 private fun MemoryVectorIcon(
     tagOrEmoji: String,
     modifier: Modifier = Modifier,
-    tint: Color = FifoColors.NavyPrimary
+    tint: Color = MaterialTheme.colorScheme.primary,
 ) {
     val low = tagOrEmoji.lowercase()
     val icon = when {
-        low.contains("jiu") || low.contains("deport") || low.contains("entren") || low.contains("ejercic") || low.contains("🥋") -> Icons.Default.FitnessCenter
+        low.contains("deport") || low.contains("entren") || low.contains("ejercic") || low.contains("🥋") -> Icons.Default.FitnessCenter
         low.contains("salud") || low.contains("medic") || low.contains("pastill") || low.contains("remedi") || low.contains("💊") -> Icons.Default.MedicalServices
         low.contains("idea") || low.contains("pensam") || low.contains("💡") -> Icons.Default.Lightbulb
         low.contains("lugar") || low.contains("ciudad") || low.contains("viaje") || low.contains("📍") -> Icons.Default.LocationOn
@@ -1421,6 +836,6 @@ private fun MemoryVectorIcon(
         imageVector = icon,
         contentDescription = null,
         tint = tint,
-        modifier = modifier
+        modifier = modifier,
     )
 }
