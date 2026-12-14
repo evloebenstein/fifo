@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.fifo.voicepipeline.pipeline.session.VoiceIdentitySettings
 import com.fifo.voicepipeline.pipeline.session.VoiceProfile
+import com.fifo.voicepipeline.proactive.ProactiveIdeationSettings
 import com.fifo.voicepipeline.ui.components.FifoFace
 import com.fifo.voicepipeline.ui.state.ProfileStateHolder
 import com.fifo.voicepipeline.ui.state.fifoStateHolder
@@ -174,6 +175,10 @@ fun ProfileScreen(
     var voiceDeleteDone by remember { mutableStateOf(false) }
     var showVoiceDeleteDialog by remember { mutableStateOf(false) }
     val isVoiceModelReady = VoiceIdentitySettings.isEnrollmentAvailable
+
+    // Compañía espontánea (issue #23): opt-in, apagado por defecto. Misma
+    // SharedPreferences y mismo estilo que el consentimiento de voz.
+    var proactiveIdeasConsent by remember { mutableStateOf(ProactiveIdeationSettings.hasConsent(identityContext)) }
 
     LaunchedEffect(voiceConsent) {
         isVoiceBusy = true
@@ -712,6 +717,65 @@ fun ProfileScreen(
                         text = "Borrar siempre está disponible, incluso si retiras el permiso.",
                         fontSize = 11.sp,
                         color = FifoColors.LightTextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // 3.4b Compañía espontánea (issue #23)
+            Text(
+                text = "Compañía espontánea",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = FifoColors.LightTextPrimary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(20.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, FifoColors.LightCardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Insights,
+                            contentDescription = null,
+                            tint = FifoColors.BlueAccentDark,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Que Fifo proponga temas por su cuenta",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FifoColors.LightTextPrimary,
+                                lineHeight = 24.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Switch(
+                            checked = proactiveIdeasConsent,
+                            onCheckedChange = { granted ->
+                                ProactiveIdeationSettings.setConsent(identityContext, granted)
+                                proactiveIdeasConsent = granted
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Piensa una vez al día algo que puede venirte bien y te lo comenta " +
+                            "al saludarte o al empezar una ruta. Si no tiene nada fresco, guarda silencio.",
+                        fontSize = 18.sp,
+                        color = FifoColors.LightTextSecondary,
+                        lineHeight = 26.sp
                     )
                 }
             }
