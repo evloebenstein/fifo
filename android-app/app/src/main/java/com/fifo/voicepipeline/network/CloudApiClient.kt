@@ -119,6 +119,13 @@ class CloudApiClient(
         notice: com.fifo.voicepipeline.location.NavigationNotice
     ): String? = dialog.narrateNavigationNotice(notice)
 
+    /**
+     * Candidatos JSON de la pasada diaria de ideación (issue #23). `null` significa
+     * "no hay salida": el runner lo trata como fallo y prefiere silencio a inventar.
+     */
+    suspend fun proposeProactiveIdeas(cappedContext: String): String? =
+        dialog.proposeProactiveIdeas(cappedContext)
+
     fun recordTurn(userText: String, assistantText: String) {
         dialog.recordTurn(userText, assistantText)
     }

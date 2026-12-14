@@ -1,8 +1,10 @@
 import datetime
 import hmac
 import json
+import logging
 import os
 import time
+import unicodedata
 import uuid
 import re
 import urllib.parse
@@ -15,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import mysql.connector
 from mysql.connector import Error as MySQLError
+
+logger = logging.getLogger("fifo.api")
 
 app = FastAPI(
     title="Fifo Voice Pipeline - Lightweight REST API",
@@ -196,6 +200,758 @@ def get_db_connection():
     )
 
 
+def _merge_metadata_json(base_raw, extra_raw):
+    """Union two knowledge-node ``metadata_json`` payloads without losing data.
+
+    Issue #20 hardening: the dedup migration must preserve the enrichment data
+    of EVERY duplicate, not just the survivor's. Dicts merge recursively; a
+    conflicting scalar keeps the survivor (base) value, but an empty/None base
+    value is filled from the dupe; lists are unioned. Returns a JSON string, or
+    None when both sides are empty (so a NULL column stays NULL).
+    """
+    def _parse(raw):
+        if isinstance(raw, dict):
+            return raw
+        if not raw:
+            return {}
+        try:
+            val = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return val if isinstance(val, dict) else {}
+
+    def _merge(base, extra):
+        out = dict(base)
+        for key, val in extra.items():
+            cur = out.get(key)
+            if cur is None or cur == "" or cur == {} or cur == []:
+                out[key] = val
+            elif isinstance(cur, dict) and isinstance(val, dict):
+                out[key] = _merge(cur, val)
+            elif isinstance(cur, list) and isinstance(val, list):
+                out[key] = cur + [v for v in val if v not in cur]
+            # else: scalar conflict -> survivor (base) value wins
+        return out
+
+    merged = _merge(_parse(base_raw), _parse(extra_raw))
+    if not merged:
+        return None
+    return json.dumps(merged, ensure_ascii=False)
+
+
+def _migrate_knowledge_nodes_unique(conn, cursor):
+    """Issue #20: enforce one knowledge node per (user_id, name, entity_type).
+
+    Idempotent and data-safe:
+      * Skip entirely if the UNIQUE key already exists.
+      * Merge existing duplicates inside a transaction: repoint every
+        knowledge_node_mentions.node_id to the survivor (earliest created),
+        sum mention_count into the survivor, UNION every duplicate's
+        metadata_json into the survivor (no enrichment field is dropped), then
+        delete the duplicates. Pointers are repointed and metadata merged BEFORE
+        deletion so no mention is orphaned and no enrichment is lost, and the
+        transaction makes each merge atomic (a crash rolls back cleanly and the
+        next startup retries from a consistent state).
+      * Only after the merge commits, ADD the UNIQUE key, then drop the old
+        plain index. MySQL has no IF NOT EXISTS for indexes, so existence is
+        checked via information_schema.STATISTICS.
+
+    Grouping by (user_id, name, entity_type) keeps distinct entities distinct:
+    "Carmen" the person and "Carmen" the place never collapse into one node.
+    """
+    cursor.execute("""
+        SELECT COUNT(*) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'knowledge_nodes'
+          AND INDEX_NAME = 'uq_knodes_user_name'
+    """, (DB_NAME,))
+    if cursor.fetchone()[0] > 0:
+        return  # already unique; nothing to do
+
+    # Merge duplicates per (user_id, name, entity_type) atomically BEFORE the key.
+    conn.start_transaction()
+    try:
+        cursor.execute("""
+            SELECT user_id, name, entity_type FROM knowledge_nodes
+            GROUP BY user_id, name, entity_type HAVING COUNT(*) > 1
+        """)
+        groups = cursor.fetchall()
+        for group in groups:
+            g_user, g_name, g_type = group[0], group[1], group[2]
+            cursor.execute("""
+                SELECT id, mention_count, metadata_json FROM knowledge_nodes
+                WHERE user_id = %s AND name = %s AND entity_type = %s
+                ORDER BY created_at ASC, id ASC
+            """, (g_user, g_name, g_type))
+            rows = cursor.fetchall()
+            if len(rows) < 2:
+                continue
+            survivor_id = rows[0][0]
+            total_mentions = sum(int(r[1] or 0) for r in rows)
+            dup_ids = [r[0] for r in rows[1:]]
+            # Union every duplicate's enrichment metadata into the survivor so
+            # the dedup never discards metadata_json (issue #20 hardening).
+            merged_meta = rows[0][2]
+            for r in rows[1:]:
+                merged_meta = _merge_metadata_json(merged_meta, r[2])
+            placeholders = ", ".join(["%s"] * len(dup_ids))
+            # Repoint mention pointers to the survivor BEFORE deleting dupes.
+            cursor.execute(
+                f"UPDATE knowledge_node_mentions SET node_id = %s WHERE node_id IN ({placeholders})",
+                [survivor_id] + dup_ids,
+            )
+            cursor.execute(
+                "UPDATE knowledge_nodes SET mention_count = %s, metadata_json = %s WHERE id = %s",
+                (total_mentions, merged_meta, survivor_id),
+            )
+            cursor.execute(
+                f"DELETE FROM knowledge_nodes WHERE id IN ({placeholders})",
+                dup_ids,
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    # Merge committed: the UNIQUE key now applies cleanly.
+    cursor.execute(
+        "ALTER TABLE knowledge_nodes ADD UNIQUE KEY uq_knodes_user_name (user_id, name, entity_type)"
+    )
+    # Drop the redundant plain index if present (the UNIQUE key covers it).
+    cursor.execute("""
+        SELECT COUNT(*) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'knowledge_nodes'
+          AND INDEX_NAME = 'idx_knodes_user_name'
+    """, (DB_NAME,))
+    if cursor.fetchone()[0] > 0:
+        cursor.execute("ALTER TABLE knowledge_nodes DROP INDEX idx_knodes_user_name")
+    print("[SchemaMigration] knowledge_nodes: duplicados fusionados (metadata preservada) y clave UNIQUE (user_id, name, entity_type) aplicada.")
+
+
+# -----------------------------------------------------------------------------
+# Issue #22: aristas del Grafo de Conocimiento y resolución de entidades
+#
+# Vocabulario de `relation_type` (única autoridad: _KNOWLEDGE_EDGE_RELATIONS).
+# Toda arista pertenece a UN solo user_id; src y dst son nodos de ese usuario.
+#
+# | relation_type        | src -> dst                 | simétrica | evidencia (sin LLM nuevo)                                                        | peso                       |
+# |----------------------|----------------------------|-----------|----------------------------------------------------------------------------------|----------------------------|
+# | co_mentioned         | cualquier tipo -> mismo    | sí        | dos nodos comparten conversation_id en knowledge_node_mentions                    | +1 por conversación        |
+# | has_role             | person -> concept          | no        | contacts_insights[].relationship_role de la consolidación                        | +1 (fijo por relación)     |
+# | family_of            | person -> person           | no        | rol familiar (hijo, nieta, esposa...) y otra persona nombrada en el mismo turno  | +1                         |
+# | located_at           | person -> place            | no        | nodo place nombrado dentro del mismo turno que la persona                        | +1                         |
+# | related_to_medical   | person -> medical          | no        | nodo medical nombrado dentro del mismo turno que la persona                      | +1                         |
+# | interested_in        | concept(gusto) -> contexto | no        | nodo de gusto (taste/interest tag) y otro nodo en el mismo turno (gusto↔contexto) | +1                         |
+#
+# Las relaciones simétricas se almacenan con los ids de extremo ordenados
+# (src_node_id < dst_node_id) para que el UNIQUE colapse (A,B) y (B,A).
+# -----------------------------------------------------------------------------
+
+# Peso máximo de una arista: topa el crecimiento acumulado de peso por re-co-mención.
+KNOWLEDGE_EDGE_MAX_WEIGHT = 8.0
+# Incremento de peso por cada conversación que re-co-menciona el par.
+KNOWLEDGE_EDGE_CO_MENTION_STEP = 1.0
+# Fan-out acotado: un nodo hub con cien menciones no puede generar aristas ilimitadas.
+KNOWLEDGE_CO_MENTION_MAX_NODES_PER_CONVERSATION = 6
+KNOWLEDGE_CO_MENTION_MAX_EDGES_PER_CONVERSATION = 10
+KNOWLEDGE_TYPED_EDGES_MAX = 24
+# Expansión de recuperación: exactamente un salto.
+KNOWLEDGE_GRAPH_MAX_EDGES_SCANNED = 24
+KNOWLEDGE_GRAPH_MAX_NEIGHBOR_NODES = 6
+KNOWLEDGE_GRAPH_MAX_MENTIONS_PER_NEIGHBOR = 3
+KNOWLEDGE_GRAPH_MAX_TOTAL_NEIGHBOR_MENTIONS = 12
+# Presupuesto duro de la síntesis (entrada y salida).
+# Los topes de ENTRADA son INDEPENDIENTES entre si: cada uno debe poder ser el
+# primero en cortar, o el cap es decorativo. Con 8 registros x (240 + " […]") el
+# maximo alcanzable era 1952 caracteres, por debajo del viejo tope de 2200: el cap
+# de caracteres NUNCA cortaba (comprobado por mutacion). 1600 si corta antes que el
+# de registros cuando los extractos llegan largos, y ademas estrecha el coste.
+# Coherente con el tope de palabras: 380 palabras ≈ 4-5 caracteres c/u.
+SYNTHESIS_MAX_EVIDENCE_RECORDS = 8
+SYNTHESIS_MAX_EVIDENCE_CHARS = 1600
+SYNTHESIS_MAX_EVIDENCE_WORDS = 380
+SYNTHESIS_MAX_EXCERPT_CHARS = 240
+SYNTHESIS_OUT_ANSWER_CHARS = 700
+SYNTHESIS_OUT_ITEM_CHARS = 240
+SYNTHESIS_OUT_LIST_ITEMS = 6
+
+# Vocabulario de aristas del grafo (issue #22). UNA sola tabla define qué relaciones
+# existen, entre qué tipos de entidad van y si son simétricas. Ningún llamador
+# inventa tipos nuevos: `upsert_knowledge_edge` rechaza lo que no esté aquí.
+#
+#   relación             va de                     a                      simétrica  fuente de evidencia
+#   co_mentioned:        cualquier nodo            cualquier nodo         sí         dos nodos en la misma conversación
+#   has_role:            person                    concept                no         relationship_role de la consolidación
+#   family_of:           person                    person                 no         parentesco declarado + mismo turno
+#   located_at:          person                    place                  no         persona y lugar en el mismo turno
+#   related_to_medical:  person                    medical                no         persona y tema médico en el mismo turno
+#   interested_in:       concept/object            place/medical/routine/ no         gusto de la usuaria y contexto en el turno
+#                        (un gusto)                concept/object
+#
+# Peso: monótono y topado a KNOWLEDGE_EDGE_MAX_WEIGHT; se escribe SIEMPRE con
+# src_node_id < dst_node_id cuando la relación es simétrica, para que el UNIQUE
+# (user_id, src_node_id, dst_node_id, relation_type) colapse de verdad (ver
+# _migrate_knowledge_edges_unique). Las aristas nunca cruzan user_id.
+_KNOWLEDGE_EDGE_RELATIONS: Dict[str, Dict[str, Any]] = {
+    "co_mentioned": {"src": None, "dst": None, "symmetric": True},
+    "has_role": {"src": ("person",), "dst": ("concept",), "symmetric": False},
+    "family_of": {"src": ("person",), "dst": ("person",), "symmetric": False},
+    "located_at": {"src": ("person",), "dst": ("place",), "symmetric": False},
+    "related_to_medical": {"src": ("person",), "dst": ("medical",), "symmetric": False},
+    "interested_in": {
+        "src": ("concept", "object"),
+        "dst": ("place", "medical", "routine", "concept", "object"),
+        "symmetric": False,
+    },
+}
+
+_SYMMETRIC_RELATION_TYPES = frozenset(
+    name for name, rule in _KNOWLEDGE_EDGE_RELATIONS.items() if rule["symmetric"]
+)
+
+# DDL única para la tabla de aristas: la usan `ensure_schema_migrations` y el
+# guard duro, así no pueden divergir entre sí. Debe coincidir con la sección
+# 2.11.4 de backend/init/01_schema.sql.
+_KNOWLEDGE_EDGES_DDL = """
+            CREATE TABLE IF NOT EXISTS knowledge_edges (
+                id VARCHAR(64) NOT NULL PRIMARY KEY,
+                user_id VARCHAR(64) NOT NULL,
+                src_node_id VARCHAR(64) NOT NULL,
+                dst_node_id VARCHAR(64) NOT NULL,
+                relation_type VARCHAR(60) NOT NULL,
+                weight FLOAT NOT NULL DEFAULT 1.0,
+                evidence_conversation_id VARCHAR(64) NULL DEFAULT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_kedges_user_pair_rel (user_id, src_node_id, dst_node_id, relation_type),
+                INDEX idx_kedges_user_src_weight (user_id, src_node_id, weight),
+                INDEX idx_kedges_user_dst_weight (user_id, dst_node_id, weight),
+                INDEX idx_kedges_evidence (user_id, evidence_conversation_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
+        """
+
+
+# Títulos y tratamientos que NO forman parte de la identidad de la entidad:
+# "doña Carmen" y "Carmen" son la misma persona. Se normaliza en Python porque la
+# collation de MySQL (utf8mb4_es_0900_ai_ci) solo iguala mayúsculas y acentos.
+# Se listan SIN acentos porque _entity_canonical_key quita las marcas diacríticas
+# antes de comparar (mismo criterio que la collation de MySQL).
+_ENTITY_NAME_TITLE_TOKENS = frozenset({
+    "dona", "don", "senor", "senora", "senorita", "sr", "sra", "srta",
+    "na", "nano", "nana", "doctor", "doctora", "doc", "dotor",
+    "licenciado", "licenciada", "lic", "profesor", "profesora", "prof", "profe",
+    "ingeniero", "ingeniera", "ing",
+})
+# Ruido de transcripción al inicio/final: posesivos y artículos sueltos.
+_ENTITY_NAME_NOISE_TOKENS = frozenset({
+    "mi", "mis", "tu", "tus", "su", "sus", "el", "la", "los", "las", "un", "una",
+    "este", "esta", "ese", "esa", "aquel", "aquella", "unos", "unas",
+})
+# Palabras de parentesco que convierten una coincidencia de turno en `family_of`.
+_FAMILY_ROLE_TOKENS = frozenset({
+    "hijo", "hija", "madre", "padre", "abuelo", "abuela", "nieto", "nieta",
+    "esposo", "esposa", "marido", "mujer", "hermano", "hermana", "primo", "prima",
+    "tio", "tia", "suegro", "suegra", "yerno", "nuera", "cunado", "cunada",
+    "sobrino", "sobrina", "bisabuelo", "bisabuela", "padrino", "madrina",
+})
+
+
+def _col(row: Any, key: str, index: int = 0):
+    """Lee una columna de fila dict (cursor dictionary=True) o tuple (cursor plano)."""
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row.get(key)
+    try:
+        return row[index]
+    except (IndexError, TypeError):
+        return None
+
+
+def _scalar(row: Any):
+    """Primera columna de una fila de conteo, tolerante a cursor plano y dict."""
+    return _col(row, "COUNT(*)", 0)
+
+
+def _index_exists(cursor, table_name: str, index_name: str) -> bool:
+    cursor.execute("""
+        SELECT COUNT(*) FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = %s
+    """, (DB_NAME, table_name, index_name))
+    row = cursor.fetchone()
+    if row is None:
+        return False
+    return (_scalar(row) or 0) > 0
+
+
+def _column_exists(cursor, table_name: str, column_name: str) -> bool:
+    cursor.execute("""
+        SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s
+    """, (DB_NAME, table_name, column_name))
+    row = cursor.fetchone()
+    if row is None:
+        return False
+    return (_scalar(row) or 0) > 0
+
+
+def _migrate_knowledge_edges_unique(conn, cursor):
+    """Issue #22: garantiza la tabla knowledge_edges y su UNIQUE de aristas.
+
+    Mismo contrato que el guard de issue #20, aplicadas las mismas lecciones:
+      * Crea la tabla si falta (no depende de que el bloque defensivo haya
+        terminado: si el startup previo murió a mitad, el guard se auto-cura).
+      * Idempotente: sale temprano si el UNIQUE ya existe.
+      * Dedup ANTES de ADD UNIQUE KEY, para que la migración no pueda fallar
+        contra filas duplicadas vivas.
+      * Backfill de dirección: las aristas simétricas (co_mentioned) se guardan
+        ordenando los ids de extremo, así (A,B) y (B,A) son literalmente la
+        misma fila y el UNIQUE las colapsa.
+      * Todo el dedup corre en una transacción: si algo falla se hace rollback
+        y se reintenta desde un estado consistente.
+    """
+    cursor.execute(_KNOWLEDGE_EDGES_DDL)
+
+    if _index_exists(cursor, "knowledge_edges", "uq_kedges_user_pair_rel"):
+        return
+
+    conn.start_transaction()
+    try:
+        # Backfill: normaliza el sentido de las aristas simétricas.
+        for relation in sorted(_SYMMETRIC_RELATION_TYPES):
+            cursor.execute("""
+                SELECT id, user_id, src_node_id, dst_node_id
+                FROM knowledge_edges
+                WHERE relation_type = %s AND src_node_id > dst_node_id
+            """, (relation,))
+            for row in cursor.fetchall():
+                edge_id = _col(row, "id", 0)
+                edge_user = _col(row, "user_id", 1)
+                edge_src = _col(row, "src_node_id", 2)
+                edge_dst = _col(row, "dst_node_id", 3)
+                cursor.execute(
+                    "UPDATE knowledge_edges SET src_node_id = %s, dst_node_id = %s "
+                    "WHERE id = %s AND user_id = %s",
+                    (edge_dst, edge_src, edge_id, edge_user),
+                )
+
+        # Dedup: colapsa repeticiones de (user_id, src, dst, relation_type).
+        cursor.execute("""
+            SELECT user_id, src_node_id, dst_node_id, relation_type FROM knowledge_edges
+            GROUP BY user_id, src_node_id, dst_node_id, relation_type HAVING COUNT(*) > 1
+        """)
+        groups = cursor.fetchall()
+        for group in groups:
+            g_user = _col(group, "user_id", 0)
+            g_src = _col(group, "src_node_id", 1)
+            g_dst = _col(group, "dst_node_id", 2)
+            g_rel = _col(group, "relation_type", 3)
+            cursor.execute("""
+                SELECT id, weight, evidence_conversation_id FROM knowledge_edges
+                WHERE user_id = %s AND src_node_id = %s AND dst_node_id = %s AND relation_type = %s
+                ORDER BY created_at ASC, id ASC
+            """, (g_user, g_src, g_dst, g_rel))
+            rows = cursor.fetchall()
+            if len(rows) < 2:
+                continue
+            keep_id = _col(rows[0], "id", 0)
+            # El peso sobrevive acumulado (topado): deduplicar no borra evidencia
+            # de recurrencia, solo la fila redundante.
+            total_weight = 0.0
+            evidence = None
+            for r in rows:
+                try:
+                    total_weight += float(_col(r, "weight", 1) or 1.0)
+                except (TypeError, ValueError):
+                    total_weight += 1.0
+                if evidence is None:
+                    evidence = _col(r, "evidence_conversation_id", 2)
+            drop_ids = [_col(r, "id", 0) for r in rows[1:]]
+            placeholders = ", ".join(["%s"] * len(drop_ids))
+            cursor.execute(
+                "UPDATE knowledge_edges SET weight = %s, evidence_conversation_id = %s WHERE id = %s",
+                (min(total_weight, KNOWLEDGE_EDGE_MAX_WEIGHT), evidence, keep_id),
+            )
+            cursor.execute(
+                f"DELETE FROM knowledge_edges WHERE id IN ({placeholders})", drop_ids
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    cursor.execute(
+        "ALTER TABLE knowledge_edges ADD UNIQUE KEY uq_kedges_user_pair_rel "
+        "(user_id, src_node_id, dst_node_id, relation_type)"
+    )
+    print("[SchemaMigration] knowledge_edges: aristas normalizadas, duplicadas y clave UNIQUE (user_id, src_node_id, dst_node_id, relation_type) aplicada.")
+
+
+def _entity_canonical_key(name: str) -> str:
+    """Clave canónica de una entidad, alineada con la collation de MySQL.
+
+    `utf8mb4_es_0900_ai_ci` ya compara ignorando mayúsculas y acentos, así que la
+    normalización de Python NO pelea contra ella: replica ese comportamiento
+    (casefold + quitar marcas diacríticas) y añade lo que la collation no hace:
+      * quitar títulos y tratamientos ("doña", "señor", "sra.", "doctor"),
+      * quitar ruido inicial (posesivos y artículos: "mi", "la", "el"),
+      * quitar puntuación y espacios sobrantes (ruido de transcripción).
+    NO decide identidades: "carmen gonzalez" y "carmen" comparten token inicial
+    pero siguen siendo claves distintas; esa parte la resuelve _find_canonical_node.
+    """
+    if not name:
+        return ""
+    text = unicodedata.normalize("NFKD", str(name))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = text.casefold()
+    text = re.sub(r"[^\w\s]", " ", text, flags=re.UNICODE)
+    tokens = [t for t in text.split() if t]
+
+    while tokens and tokens[0] in _ENTITY_NAME_TITLE_TOKENS | _ENTITY_NAME_NOISE_TOKENS:
+        tokens = tokens[1:]
+    while tokens and tokens[-1] in _ENTITY_NAME_NOISE_TOKENS:
+        tokens = tokens[:-1]
+    return " ".join(tokens)
+
+
+def _canonical_primary_token(key: str) -> str:
+    """Primer token de una clave canónica (forma corta "carmen")."""
+    parts = (key or "").split()
+    return parts[0] if parts else ""
+
+
+def _node_identity(row: Any) -> Dict[str, Any]:
+    """Normaliza una fila de knowledge_nodes (dict o tuple) a un dict interno."""
+    return {
+        "id": _col(row, "id", 0),
+        "name": _col(row, "name", 1),
+        "entity_type": _col(row, "entity_type", 2),
+        "canonical_key": _col(row, "canonical_key", 3),
+        "metadata_json": _col(row, "metadata_json", 4),
+        "mention_count": _col(row, "mention_count", 5) or 0,
+        "created_at": _col(row, "created_at", 6),
+    }
+
+
+def _pick_survivor(nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Sobreviviente determinista de un grupo de nodos del mismo usuario.
+
+    Orden: nombre más completo (más tokens) > más menciones > más antiguo > id.
+    La preferencia por el nombre más completo mantiene "Carmen González" en vez
+    de "Carmen"; los empates se resuelven sin depender del orden del motor.
+    """
+    def sort_key(node):
+        tokens = len((node.get("canonical_key") or "").split())
+        created = str(node.get("created_at") or "")
+        return (-tokens, -int(node.get("mention_count") or 0), created, str(node.get("id") or ""))
+
+    return sorted(nodes, key=sort_key)[0]
+
+
+def _cluster_fragmented_nodes(rows: List[Dict[str, Any]]) -> List[List[str]]:
+    """Agrupa nodos del MISMO usuario y entity_type que son la misma entidad.
+
+    Reglas (conservadoras: ante ambigüedad no se fusiona):
+      1. Igualdad de canonical_key -> mismo grupo (títulos/acentos/ruido ya
+         normalizados por _entity_canonical_key).
+      2. Forma corta: un nodo cuyo canonical_key es un solo token ("carmen") se
+         fusiona con el nodo "carmen gonzalez" SOLO si hay exactamente una
+         candidata; con dos ("Carmen González" y "Carmen Riquelme") la forma
+         corta es ambigua y se deja sola. La misma reserva aplica en sentido
+         inverso: una forma larga no absorbe al nodo corto si otra forma larga
+         reclama ese mismo token (fusionar borraría a una persona).
+      3. Nunca se agrupan entity_type distintos ni user_id distintos: es la
+         condición que issue #20 ya garantizó para (user_id, name, entity_type).
+    Devuelve listas de ids con longitud >= 2, ordenadas determinísticamente.
+    """
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    for row in rows:
+        node = row if isinstance(row, dict) and "id" in row else _node_identity(row)
+        if not node.get("id"):
+            continue
+        key = node.get("canonical_key") or _entity_canonical_key(node.get("name") or "")
+        node["canonical_key"] = key
+        groups.setdefault((node.get("user_id"), node.get("entity_type"), key), []).append(node)
+
+    merged: Dict[str, str] = {}  # node_id -> cluster root id
+
+    def root_of(node_id: str) -> str:
+        seen = node_id
+        while merged.get(seen, seen) != seen:
+            seen = merged[seen]
+        return seen
+
+    def union(a_id: str, b_id: str):
+        ra, rb = root_of(a_id), root_of(b_id)
+        if ra != rb:
+            # El root más informativo gana como raíz del clúster (determinista).
+            first, second = sorted([ra, rb])
+            merged[first] = second
+
+    keys_by_owner: Dict[Any, Dict[str, List[str]]] = {}
+    for (user_id, entity_type, key), nodes in groups.items():
+        if not key:
+            continue
+        for node in nodes:
+            merged.setdefault(node["id"], node["id"])
+        keys_by_owner.setdefault((user_id, entity_type), {}).setdefault(key, [])
+        keys_by_owner[(user_id, entity_type)][key].extend(n["id"] for n in nodes)
+
+    for (user_id, entity_type), by_key in keys_by_owner.items():
+        # Cuántas formas largas compiten por cada token corto: si son dos ("Carmen
+        # González" y "Carmen Riquelme"), el nodo "Carmen" es AMBIGUO y fusionarlo
+        # borraría a una persona. Es preferible dejar un nodo duplicado.
+        competing_long_forms: Dict[str, int] = {}
+        for key in by_key:
+            if " " in key:
+                head = _canonical_primary_token(key)
+                if head:
+                    competing_long_forms[head] = competing_long_forms.get(head, 0) + 1
+
+        for key, ids in by_key.items():
+            # Regla 1: idéntica clave canónica == idéntica entidad. "Carmen" y
+            # "Doña Carmen" comparten clave y DEBEN agruparse siempre.
+            for other_id in ids[1:]:
+                union(ids[0], other_id)
+
+            token = _canonical_primary_token(key)
+            if not token:
+                continue
+            if " " in key:
+                # forma larga -> absorbe al nodo del token corto SOLO si es la única
+                # forma larga que lo reclama.
+                if token in by_key and competing_long_forms.get(token, 0) == 1:
+                    for a_id in ids:
+                        for b_id in by_key[token]:
+                            union(a_id, b_id)
+            else:
+                # forma corta -> solo si hay UNA única forma larga posible
+                long_keys = [k for k in by_key if k != key and _canonical_primary_token(k) == key]
+                if len(long_keys) == 1:
+                    for a_id in ids:
+                        for b_id in by_key[long_keys[0]]:
+                            union(a_id, b_id)
+
+    clusters: Dict[str, List[str]] = {}
+    for node_id in merged:
+        clusters.setdefault(root_of(node_id), []).append(node_id)
+    return sorted(
+        (sorted(ids) for ids in clusters.values() if len(ids) > 1),
+        key=lambda ids: ids[0],
+    )
+
+
+def merge_knowledge_nodes(cursor, user_id: str, survivor_id: str, loser_id: str) -> bool:
+    """Fusiona un nodo duplicado/alias en su nodo canónico, sin perder evidencia.
+
+    Garantías duras (issue #22):
+      * ambos nodos deben existir y pertenecer a `user_id`: un merge entre
+        usuarios distintos es imposible, no "falla hacia adelante".
+      * `entity_type` distinto NUNCA se fusiona (persona vs lugar siguen siendo
+        entidades distintas, como fijó issue #20).
+      * los punteros `knowledge_node_mentions` se REAPUNTAN al sobreviviente.
+      * las aristas `knowledge_edges` se reapuntan; si el sobreviviente ya tenía
+        esa misma relación, el peso se acumula topado y la fila redundante se
+        borra (jamás se duplica), manteniendo el UNIQUE intacto.
+      * `metadata_json` se UNE con `_merge_metadata_json` (no se descarta) y el
+        nombre del nodo fusionado queda registrado como alias del sobreviviente.
+    No hace commit: lo llama la migración (transaccional) o un handler.
+    """
+    if not survivor_id or not loser_id or survivor_id == loser_id:
+        return False
+
+    cursor.execute("""
+        SELECT id, name, entity_type, canonical_key, metadata_json, mention_count, created_at
+        FROM knowledge_nodes
+        WHERE user_id = %s AND id IN (%s, %s)
+    """, (user_id, survivor_id, loser_id))
+    loaded = {}
+    for row in cursor.fetchall():
+        node = _node_identity(row)
+        node["user_id"] = user_id
+        loaded[node["id"]] = node
+
+    survivor = loaded.get(survivor_id)
+    loser = loaded.get(loser_id)
+    if not survivor or not loser:
+        return False
+    if (survivor.get("entity_type") or "") != (loser.get("entity_type") or ""):
+        return False
+
+    # 1. Reapuntar punteros de mención al sobreviviente (solo del mismo usuario).
+    cursor.execute(
+        "UPDATE knowledge_node_mentions SET node_id = %s WHERE user_id = %s AND node_id = %s",
+        (survivor_id, user_id, loser_id),
+    )
+
+    # 2. Reapuntar aristas; colapsar contra la arista equivalente si ya existe.
+    cursor.execute("""
+        SELECT id, src_node_id, dst_node_id, relation_type, weight, evidence_conversation_id
+        FROM knowledge_edges
+        WHERE user_id = %s AND (src_node_id = %s OR dst_node_id = %s)
+        ORDER BY id ASC
+    """, (user_id, loser_id, loser_id))
+    for edge in cursor.fetchall():
+        edge_id = _col(edge, "id", 0)
+        relation = _col(edge, "relation_type", 3)
+        try:
+            edge_weight = float(_col(edge, "weight", 4) or 1.0)
+        except (TypeError, ValueError):
+            edge_weight = 1.0
+        evidence = _col(edge, "evidence_conversation_id", 5)
+        new_src = survivor_id if _col(edge, "src_node_id", 1) == loser_id else _col(edge, "src_node_id", 1)
+        new_dst = survivor_id if _col(edge, "dst_node_id", 2) == loser_id else _col(edge, "dst_node_id", 2)
+
+        if relation in _SYMMETRIC_RELATION_TYPES and new_src and new_dst and new_src > new_dst:
+            new_src, new_dst = new_dst, new_src
+
+        if new_src == new_dst:
+            # Bucle propio tras el merge: no representa ninguna relación.
+            cursor.execute("DELETE FROM knowledge_edges WHERE id = %s AND user_id = %s", (edge_id, user_id))
+            continue
+
+        cursor.execute("""
+            INSERT INTO knowledge_edges (id, user_id, src_node_id, dst_node_id, relation_type, weight, evidence_conversation_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                weight = LEAST(weight + VALUES(weight), %s),
+                evidence_conversation_id = COALESCE(evidence_conversation_id, VALUES(evidence_conversation_id))
+        """, (
+            f"kedge_{uuid.uuid4().hex[:12]}", user_id, new_src, new_dst, relation,
+            min(edge_weight, KNOWLEDGE_EDGE_MAX_WEIGHT), evidence, KNOWLEDGE_EDGE_MAX_WEIGHT,
+        ))
+        cursor.execute("DELETE FROM knowledge_edges WHERE id = %s AND user_id = %s", (edge_id, user_id))
+
+    # 3. Unión de metadata (nunca se descarta evidencia) + alias del nombre fusionado.
+    merged_meta = _merge_metadata_json(survivor.get("metadata_json"), loser.get("metadata_json"))
+    loser_name = (loser.get("name") or "").strip()
+    survivor_name = (survivor.get("name") or "").strip()
+    if loser_name and loser_name != survivor_name:
+        survivor_aliases = parse_json_col(survivor.get("metadata_json"), {}) or {}
+        known = survivor_aliases.get("aliases") if isinstance(survivor_aliases, dict) else None
+        if not isinstance(known, list) or loser_name not in known:
+            merged_meta = _merge_metadata_json(
+                merged_meta, json.dumps({"aliases": [loser_name]}, ensure_ascii=False)
+            )
+
+    total_mentions = int(survivor.get("mention_count") or 0) + int(loser.get("mention_count") or 0)
+    survivor_key = survivor.get("canonical_key") or _entity_canonical_key(survivor_name)
+    cursor.execute(
+        "UPDATE knowledge_nodes SET mention_count = %s, metadata_json = %s, canonical_key = %s WHERE id = %s AND user_id = %s",
+        (total_mentions, merged_meta, survivor_key, survivor_id, user_id),
+    )
+    cursor.execute("DELETE FROM knowledge_nodes WHERE id = %s AND user_id = %s", (loser_id, user_id))
+    return True
+
+
+def _migrate_knowledge_node_canonical_keys(conn, cursor):
+    """Issue #22: columna canonical_key, backfill y fusión de entidades fragmentadas.
+
+    Fuera del bloque defensivo y con reintento acotado (lección de #20): si la
+    resolución de entidades se traga un error, los nodos siguen fragmentados y
+    el grafo se construye sobre ids duplicados.
+    """
+    if not _column_exists(cursor, "knowledge_nodes", "canonical_key"):
+        cursor.execute(
+            "ALTER TABLE knowledge_nodes ADD COLUMN canonical_key VARCHAR(160) NULL DEFAULT NULL AFTER entity_type"
+        )
+        print("[SchemaMigration] knowledge_nodes: columna 'canonical_key' creada (issue #22).")
+
+    if not _index_exists(cursor, "knowledge_nodes", "idx_knodes_user_canon"):
+        cursor.execute(
+            "ALTER TABLE knowledge_nodes ADD INDEX idx_knodes_user_canon (user_id, entity_type, canonical_key)"
+        )
+
+    conn.start_transaction()
+    try:
+        cursor.execute("""
+            SELECT id, user_id, name, entity_type, canonical_key, metadata_json, mention_count, created_at
+            FROM knowledge_nodes
+            ORDER BY user_id ASC, entity_type ASC, created_at ASC, id ASC
+        """)
+        nodes = []
+        for row in cursor.fetchall():
+            node = _node_identity(row)
+            node["user_id"] = _col(row, "user_id", 1)
+            nodes.append(node)
+
+        # Backfill de la clave canónica (idempotente: recalcula el mismo valor).
+        for node in nodes:
+            if node.get("canonical_key"):
+                continue
+            key = _entity_canonical_key(node.get("name") or "")
+            if not key:
+                continue
+            cursor.execute(
+                "UPDATE knowledge_nodes SET canonical_key = %s WHERE id = %s AND user_id = %s",
+                (key, node["id"], node["user_id"]),
+            )
+            node["canonical_key"] = key
+
+        # Fusiona los fragmentos de la misma entidad (alias, títulos, forma corta).
+        for cluster in _cluster_fragmented_nodes(nodes):
+            survivors = [n for n in nodes if n["id"] in cluster]
+            if len(survivors) < 2:
+                continue
+            survivor = _pick_survivor(survivors)
+            for node in survivors:
+                if node["id"] == survivor["id"]:
+                    continue
+                merge_knowledge_nodes(cursor, node["user_id"], survivor["id"], node["id"])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _run_unique_guard(migrate_fn, label: str, max_attempts: int = 3, retry_delay: float = 1.0):
+    """Aplica una migración estructural con reintento acotado y fallo ruidoso.
+
+    Issue #20 hardening (reutilizado en #22): la migración que impone la clave
+    UNIQUE no puede quedar dentro de un try/except que trague el fallo; si no se
+    aplica, la restricción NO existe. Cada intento fallido se registra a nivel
+    ERROR con traceback y, agotado el presupuesto, se lanza: el arranque es fatal
+    en vez de silencioso. `migrate_fn` es idempotente y transaccional, así que
+    reintentar es seguro.
+    """
+    last_err = None
+    for attempt in range(1, max_attempts + 1):
+        conn = None
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            migrate_fn(conn, cursor)
+            cursor.close()
+            conn.close()
+            return
+        except Exception as err:
+            last_err = err
+            logger.error(
+                "[SchemaMigration] %s guard failed (attempt %d/%d): %s",
+                label, attempt, max_attempts, err, exc_info=True,
+            )
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if attempt < max_attempts:
+                time.sleep(retry_delay)
+    raise RuntimeError(
+        f"{label} could not be applied after {max_attempts} attempts; "
+        "refusing to start without the graph constraint."
+    ) from last_err
+
+
+def _ensure_knowledge_edges_unique_guard(max_attempts: int = 3, retry_delay: float = 1.0):
+    """Guard duro de knowledge_edges: la tabla y su UNIQUE deben existir."""
+    _run_unique_guard(_migrate_knowledge_edges_unique, "knowledge_edges UNIQUE", max_attempts, retry_delay)
+
+
+def _ensure_knowledge_node_canonical_guard(max_attempts: int = 3, retry_delay: float = 1.0):
+    """Guard duro de la resolución de entidades (canonical_key + merges)."""
+    _run_unique_guard(_migrate_knowledge_node_canonical_keys, "knowledge_nodes canonical_key", max_attempts, retry_delay)
+
+
 def ensure_schema_migrations():
     """Garantiza de forma idempotente que las tablas y columnas necesarias existan."""
     try:
@@ -233,18 +989,22 @@ def ensure_schema_migrations():
         """)
 
         # Migración: tablas de Grafo de Conocimiento (GraphRAG: Nodos de Conocimiento y Punteros a Chunks)
+        # DEBE coincidir con 2.11.2 / 2.11.3 / 2.11.4 de backend/init/01_schema.sql
+        # (issue #20: el schema declarativo y la migración no pueden divergir).
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS knowledge_nodes (
                 id VARCHAR(64) NOT NULL PRIMARY KEY,
                 user_id VARCHAR(64) NOT NULL,
                 name VARCHAR(160) NOT NULL,
                 entity_type VARCHAR(60) NOT NULL DEFAULT 'concept',
+                canonical_key VARCHAR(160) NULL DEFAULT NULL,
                 metadata_json JSON NULL DEFAULT NULL,
                 mention_count INT UNSIGNED NOT NULL DEFAULT 1,
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 INDEX idx_knodes_user_type (user_id, entity_type),
-                INDEX idx_knodes_user_name (user_id, name)
+                INDEX idx_knodes_user_canon (user_id, entity_type, canonical_key),
+                UNIQUE KEY uq_knodes_user_name (user_id, name, entity_type)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
         """)
 
@@ -261,6 +1021,20 @@ def ensure_schema_migrations():
                 INDEX idx_kmention_user (user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
         """)
+
+        # Issue #22: aristas del grafo. Sin esta tabla el "GraphRAG" no tiene
+        # grafo: el recall solo puede seguir punteros del propio nodo semilla.
+        # Se ejecuta la MISMA constante que el guard duro (_KNOWLEDGE_EDGES_DDL):
+        # dos literales de esta tabla podian divergir, que es justo el defecto de
+        # schema-vs-migración que issue #20 corrigio para knowledge_nodes.
+        cursor.execute(_KNOWLEDGE_EDGES_DDL)
+
+        # Issue #20: el dedup de knowledge_nodes y su clave UNIQUE son el guard
+        # de carrera de upsert_knowledge_node. Se aplican DESPUÉS de este bloque
+        # defensivo, con reintento acotado y fallo fatal, para que la app nunca
+        # arranque en silencio sin el guard (ver _ensure_knowledge_nodes_unique_guard).
+        # Issue #22: el UNIQUE de knowledge_edges y la columna canonical_key de
+        # knowledge_nodes corren por el mismo camino (guard duro, fuera del try).
 
         # Migración: tabla de registro y catalogación de eventos de telefonía
         cursor.execute("""
@@ -340,10 +1114,388 @@ def ensure_schema_migrations():
     except Exception as e:
         print(f"[SchemaMigration] Aviso en migración defensiva: {e}")
 
+    # Issue #20 hardening: el guard UNIQUE de knowledge_nodes es obligatorio.
+    # Se ejecuta fuera del try defensivo para que un fallo NO quede tragado:
+    # reintento acotado con log ERROR y, si se agota, raise (startup fatal).
+    _ensure_knowledge_nodes_unique_guard()
+
+    # Issue #22: la tabla de aristas y su UNIQUE (y la resolución de entidades)
+    # siguen el mismo contrato: guard duro fuera del bloque defensivo. Sin el
+    # UNIQUE, el upsert de aristas duplica en vez de subir peso; sin la
+    # resolución, el grafo se construye sobre ids fragmentados.
+    _ensure_knowledge_edges_unique_guard()
+    _ensure_knowledge_node_canonical_guard()
+
+
+def _ensure_knowledge_nodes_unique_guard(max_attempts: int = 3, retry_delay: float = 1.0):
+    """Aplica el dedup UNIQUE de knowledge_nodes con reintento acotado y fallo ruidoso.
+
+    Issue #20 hardening: la clave UNIQUE (user_id, name, entity_type) es el guard
+    de carrera de ``upsert_knowledge_node``. Si la migración falla y se traga, la
+    app sigue corriendo SIN el guard. Aquí cada fallo se registra a nivel ERROR
+    (con traceback), se reintenta un número acotado de veces y, si se agotan, se
+    lanza para que el arranque sea fatal en vez de silencioso. ``_migrate_...`` es
+    idempotente y transaccional, así que reintentar es seguro.
+
+    Issue #22: la política de reintento es una sola (``_run_unique_guard``); este
+    guard y el de ``knowledge_edges`` la comparten.
+    """
+    _run_unique_guard(
+        _migrate_knowledge_nodes_unique, "knowledge_nodes dedup UNIQUE", max_attempts, retry_delay
+    )
+
 
 @app.on_event("startup")
 def on_startup():
     ensure_schema_migrations()
+
+
+def upsert_knowledge_node(cursor, user_id: str, name: str, entity_type: str, metadata_json: str) -> str:
+    """Resolve-or-create a knowledge node keyed by (user_id, name, entity_type) (issue #20).
+
+    Returns the canonical node id to use for knowledge_node_mentions pointers.
+    If a node already exists for (user_id, name, entity_type) its mention_count is
+    incremented and its id REUSED (no duplicate row). Otherwise a fresh node is
+    inserted. entity_type is part of the key so distinct entities stay distinct
+    ("Carmen" the person vs "Carmen" the place never collapse).
+    The INSERT keeps ON DUPLICATE KEY UPDATE as a race guard against the
+    uq_knodes_user_name unique key; if a concurrent request won the insert, the
+    canonical id is re-resolved so mention pointers never reference a dead id.
+    """
+    clean_name = (name or "").strip()
+    cursor.execute(
+        "SELECT id FROM knowledge_nodes WHERE user_id = %s AND name = %s AND entity_type = %s LIMIT 1",
+        (user_id, clean_name, entity_type),
+    )
+    existing = cursor.fetchone()
+    if existing:
+        node_id = existing["id"] if isinstance(existing, dict) else existing[0]
+        cursor.execute(
+            "UPDATE knowledge_nodes SET mention_count = mention_count + 1 WHERE id = %s",
+            (node_id,),
+        )
+        return node_id
+
+    node_id = f"knode_{uuid.uuid4().hex[:8]}"
+    cursor.execute("""
+        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, canonical_key, metadata_json, mention_count)
+        VALUES (%s, %s, %s, %s, %s, %s, 1)
+        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
+    """, (node_id, user_id, clean_name, entity_type, _entity_canonical_key(clean_name), metadata_json))
+    if cursor.rowcount != 1:
+        # A concurrent insert hit the UNIQUE key first; reuse the surviving id.
+        cursor.execute(
+            "SELECT id FROM knowledge_nodes WHERE user_id = %s AND name = %s AND entity_type = %s LIMIT 1",
+            (user_id, clean_name, entity_type),
+        )
+        row = cursor.fetchone()
+        if row:
+            node_id = row["id"] if isinstance(row, dict) else row[0]
+    return node_id
+
+
+def _find_canonical_node(cursor, user_id: str, name: str, entity_type: str) -> Optional[Dict[str, Any]]:
+    """Nodo canónico existente para `name`, o None si no hay ninguno inequívoco.
+
+    Orden de resolución (todo dentro del mismo user_id y entity_type):
+      1. igualdad de `canonical_key` ("doña Carmen" == "Carmen" == "CARMEN ").
+      2. forma corta/larga: "Carmen González" resuelve contra un nodo "Carmen"
+         (y viceversa) SOLO si hay exactamente una candidata; con dos candidatas
+         ("Carmen González" y "Carmen Riquelme") la forma corta es ambigua y NO
+         se fusiona: es preferible un nodo duplicado a borrar una persona.
+    """
+    key = _entity_canonical_key(name)
+    if not key:
+        return None
+
+    cursor.execute("""
+        SELECT id, name, entity_type, canonical_key, metadata_json, mention_count, created_at
+        FROM knowledge_nodes
+        WHERE user_id = %s AND entity_type = %s AND canonical_key = %s
+        ORDER BY mention_count DESC, created_at ASC, id ASC
+        LIMIT 1
+    """, (user_id, entity_type, key))
+    row = cursor.fetchone()
+    if row:
+        node = _node_identity(row)
+        node["user_id"] = user_id
+        return node
+
+    token = _canonical_primary_token(key)
+    if not token or len(token) < 4:
+        return None
+
+    if " " in key:
+        # Llegamos con forma larga ("carmen gonzalez"): buscar el nodo "carmen".
+        clause, param = "canonical_key = %s", token
+    else:
+        # Llegamos con forma corta ("carmen"): buscar "carmen ..." (prefijo).
+        clause, param = "canonical_key LIKE %s", f"{token} %"
+
+    cursor.execute(f"""
+        SELECT id, name, entity_type, canonical_key, metadata_json, mention_count, created_at
+        FROM knowledge_nodes
+        WHERE user_id = %s AND entity_type = %s AND {clause}
+        ORDER BY mention_count DESC, created_at ASC, id ASC
+        LIMIT 2
+    """, (user_id, entity_type, param))
+    rows = cursor.fetchall() or []
+    if len(rows) != 1:
+        return None  # cero candidatas o ambigüedad: no se fusiona
+    node = _node_identity(rows[0])
+    node["user_id"] = user_id
+    return node
+
+
+def resolve_or_create_knowledge_node(cursor, user_id: str, name: str, entity_type: str, metadata_json: str) -> str:
+    """Upsert de nodo con resolución de entidades (issue #22).
+
+    A diferencia de ``upsert_knowledge_node`` (que resuelve por nombre exacto),
+    este helper evita la fragmentación: si "doña Carmen" ya vive como "Carmen",
+    reutiliza ese nodo, sube su ``mention_count`` y UNE el metadata nuevo (más el
+    alias) en vez de crear un segundo nodo con aristas propias.
+    """
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return ""
+
+    canonical = _find_canonical_node(cursor, user_id, clean_name, entity_type)
+    if canonical and canonical.get("id"):
+        survivor_id = canonical["id"]
+        merged_meta = _merge_metadata_json(canonical.get("metadata_json"), metadata_json)
+        if (canonical.get("name") or "").strip() != clean_name:
+            merged_meta = _merge_metadata_json(
+                merged_meta, json.dumps({"aliases": [clean_name]}, ensure_ascii=False)
+            )
+        cursor.execute(
+            "UPDATE knowledge_nodes SET mention_count = mention_count + 1, metadata_json = %s WHERE id = %s AND user_id = %s",
+            (merged_meta, survivor_id, user_id),
+        )
+        return survivor_id
+
+    return upsert_knowledge_node(cursor, user_id, clean_name, entity_type, metadata_json)
+
+
+def upsert_knowledge_edge(
+    cursor,
+    user_id: str,
+    src_node_id: str,
+    dst_node_id: str,
+    relation_type: str,
+    weight_delta: float = 1.0,
+    evidence_conversation_id: Optional[str] = None,
+) -> Optional[str]:
+    """Inserta o sube el peso de una arista del grafo del usuario.
+
+    Devuelve el id canónico de la arista, o ``None`` si se rechazó. Razones de
+    rechazo (todas garantizadas aquí, no delegadas al llamador):
+      * `relation_type` fuera del vocabulario ``_KNOWLEDGE_EDGE_RELATIONS``.
+      * extremo propio (src == dst) o id vacío.
+      * **cualquiera de los dos nodos no pertenece a `user_id`**: una arista
+        cruzando usuarios es imposible, no depende de que el llamador sea cuidadoso.
+      * los `entity_type` no calzan la regla declarada para la relación.
+
+    Upsert monótono: el UNIQUE (user_id, src, dst, relation_type) hace que una
+    re-co-mención suba `weight` (topado a KNOWLEDGE_EDGE_MAX_WEIGHT) en lugar de
+    crear una fila nueva; nunca se duplica la arista ni se baja su peso.
+    """
+    rule = _KNOWLEDGE_EDGE_RELATIONS.get(relation_type)
+    if rule is None:
+        return None
+    if not user_id or not src_node_id or not dst_node_id or src_node_id == dst_node_id:
+        return None
+
+    try:
+        delta = float(weight_delta)
+    except (TypeError, ValueError):
+        return None
+    if delta <= 0:
+        return None
+
+    # Los extremos tienen que ser nodos del MISMO usuario (el grafo no cruza user_id).
+    cursor.execute("""
+        SELECT id, entity_type FROM knowledge_nodes
+        WHERE user_id = %s AND id IN (%s, %s)
+    """, (user_id, src_node_id, dst_node_id))
+    types = {}
+    for row in cursor.fetchall():
+        types[_col(row, "id", 0)] = _col(row, "entity_type", 1)
+    if src_node_id not in types or dst_node_id not in types:
+        return None
+    if rule["dst"] is not None and types[dst_node_id] not in rule["dst"]:
+        return None
+    if rule["src"] is not None and types[src_node_id] not in rule["src"]:
+        return None
+
+    if rule["symmetric"] and src_node_id > dst_node_id:
+        src_node_id, dst_node_id = dst_node_id, src_node_id
+
+    edge_id = f"kedge_{uuid.uuid4().hex[:12]}"
+    cursor.execute("""
+        INSERT INTO knowledge_edges (id, user_id, src_node_id, dst_node_id, relation_type, weight, evidence_conversation_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            weight = LEAST(weight + VALUES(weight), %s),
+            evidence_conversation_id = COALESCE(evidence_conversation_id, VALUES(evidence_conversation_id))
+    """, (
+        edge_id, user_id, src_node_id, dst_node_id, relation_type,
+        min(delta, KNOWLEDGE_EDGE_MAX_WEIGHT), evidence_conversation_id, KNOWLEDGE_EDGE_MAX_WEIGHT,
+    ))
+    return edge_id
+
+
+def build_co_mention_edges(cursor, user_id: str, conversation_id: str) -> int:
+    """Aristas `co_mentioned` entre nodos que comparten una conversación.
+
+    Deriva de datos ya escritos (`knowledge_node_mentions`): coste LLM cero.
+    Fan-out acotado por conversación: se toman como mucho
+    KNOWLEDGE_CO_MENTION_MAX_NODES_PER_CONVERSATION nodos (los más mencionados)
+    y se emiten como máximo KNOWLEDGE_CO_MENTION_MAX_EDGES_PER_CONVERSATION
+    parejas. Un nodo hub con cientos de menciones no genera aristas ilimitadas.
+    Devuelve el número de aristas escritas.
+    """
+    if not user_id or not conversation_id:
+        return 0
+
+    cursor.execute("""
+        SELECT node_id, COUNT(*) AS hits, MIN(chunk_index) AS first_chunk
+        FROM knowledge_node_mentions
+        WHERE user_id = %s AND conversation_id = %s
+        GROUP BY node_id
+        ORDER BY hits DESC, first_chunk ASC, node_id ASC
+        LIMIT %s
+    """, (user_id, conversation_id, KNOWLEDGE_CO_MENTION_MAX_NODES_PER_CONVERSATION))
+    node_ids = []
+    for row in cursor.fetchall():
+        n_id = _col(row, "node_id", 0)
+        if n_id and n_id not in node_ids:
+            node_ids.append(n_id)
+    if len(node_ids) < 2:
+        return 0
+
+    written = 0
+    for i in range(len(node_ids)):
+        for j in range(i + 1, len(node_ids)):
+            if written >= KNOWLEDGE_CO_MENTION_MAX_EDGES_PER_CONVERSATION:
+                return written
+            if upsert_knowledge_edge(
+                cursor, user_id, node_ids[i], node_ids[j], "co_mentioned",
+                KNOWLEDGE_EDGE_CO_MENTION_STEP, conversation_id,
+            ):
+                written += 1
+    return written
+
+
+def _mentions_family_role(role: str) -> bool:
+    """True si un rol de contacto describe un parentesco."""
+    norm = _entity_canonical_key(role or "")
+    return any(token in _FAMILY_ROLE_TOKENS for token in norm.split())
+
+
+def build_typed_edges(
+    cursor,
+    user_id: str,
+    conversation_id: str,
+    contacts: Optional[List[Dict[str, Any]]] = None,
+    nodes: Optional[List[Dict[str, Any]]] = None,
+    turns: Optional[List[Dict[str, Any]]] = None,
+    taste_names: Optional[List[str]] = None,
+) -> int:
+    """Aristas tipadas a partir del resultado de consolidación ya calculado.
+
+    No hace NINGUNA llamada a un modelo: consume `contacts_insights` (nombre y
+    `relationship_role`), los nodos indexados en esta conversación y los turnos.
+    Reglas de evidencia, por turno (coincidencia de palabra completa sobre texto
+    normalizado, misma insensibilidad de mayúsculas/acentos que la collation):
+      * person -> concept con el rol declarados: `has_role`.
+      * person y otra person en el mismo turno, con rol de parentesco: `family_of`.
+      * person y place en el mismo turno: `located_at`.
+      * person y medical en el mismo turno: `related_to_medical`.
+      * nodo de gusto y otro nodo en el mismo turno: `interested_in` (gusto↔contexto).
+    Topado por KNOWLEDGE_TYPED_EDGES_MAX para acotar el fan-out. Devuelve el
+    número de aristas escritas.
+    """
+    contacts = contacts or []
+    nodes = nodes or []
+    turns = turns or []
+    taste_lookup = {_entity_canonical_key(t) for t in (taste_names or []) if t}
+
+    indexed = []
+    for node in nodes:
+        name = (node.get("name") or "").strip()
+        node_id = node.get("id")
+        if not node_id or not name:
+            continue
+        key = node.get("canonical_key") or _entity_canonical_key(name)
+        indexed.append({
+            "id": node_id,
+            "name": name,
+            "entity_type": node.get("entity_type") or "concept",
+            "canonical_key": key,
+            "is_taste": key in taste_lookup,
+        })
+    if len(indexed) < 2 and not contacts:
+        return 0
+
+    written = 0
+
+    def emit(src_id, dst_id, relation):
+        nonlocal written
+        if written >= KNOWLEDGE_TYPED_EDGES_MAX:
+            return
+        if upsert_knowledge_edge(cursor, user_id, src_id, dst_id, relation, 1.0, conversation_id):
+            written += 1
+
+    # 1. has_role: el rol que la consolidación ya asignó se vuelve nodo concept.
+    for contact in contacts:
+        c_name = (contact.get("name") or "").strip()
+        c_role = (contact.get("role") or "").strip()
+        if not c_name or not c_role:
+            continue
+        person = _find_canonical_node(cursor, user_id, c_name, "person")
+        if not person:
+            continue
+        role_id = resolve_or_create_knowledge_node(
+            cursor, user_id, c_role, "concept",
+            json.dumps({"source": "relationship_role"}, ensure_ascii=False),
+        )
+        if role_id:
+            emit(person["id"], role_id, "has_role")
+
+    # 2. Correlaciones dentro del mismo turno (evidencia de vecindad real).
+    for turn in turns[:40]:
+        text = turn.get("text", turn.get("content", "")) if isinstance(turn, dict) else ""
+        norm = _entity_canonical_key(text)
+        if not norm:
+            continue
+        padded = f" {norm} "
+        hits = [n for n in indexed if n["canonical_key"] and f" {n['canonical_key']} " in padded]
+        if len(hits) < 2:
+            continue
+        persons = [h for h in hits if h["entity_type"] == "person"]
+        roles_by_person = {}
+        for contact in contacts:
+            c_name = _entity_canonical_key(contact.get("name") or "")
+            if c_name:
+                roles_by_person[c_name] = contact.get("role") or ""
+        for person in persons:
+            for other in hits:
+                if other["id"] == person["id"]:
+                    continue
+                if other["entity_type"] == "place":
+                    emit(person["id"], other["id"], "located_at")
+                elif other["entity_type"] == "medical":
+                    emit(person["id"], other["id"], "related_to_medical")
+                elif other["entity_type"] == "person":
+                    if _mentions_family_role(roles_by_person.get(person["canonical_key"], "")):
+                        emit(person["id"], other["id"], "family_of")
+        for taste in [h for h in hits if h["is_taste"]]:
+            for other in hits:
+                if other["id"] == taste["id"]:
+                    continue
+                emit(taste["id"], other["id"], "interested_in")
+
+    return written
 
 
 def call_ai_engine(prompt: str, system_prompt: str, user_groq_key: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2326,28 +3478,63 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
             past_id, user_id, f"Charla con Fifo", f"{mins} min", req.duration_seconds, summary_text, req.primary_tag
         ))
 
-        # 11. GraphRAG: Indexar Nodos de Conocimiento y Punteros a Chunks
+        # 11. GraphRAG: Indexar Nodos de Conocimiento, Punteros a Chunks y Aristas
+        # Issue #22: los nodos se resuelven contra su nodo canónico (alias/títulos)
+        # y se escriben aristas tipadas + de co-mención. Coste LLM de este bloque:
+        # CERO llamadas nuevas; todo sale del `ai_result` ya obtenido arriba.
         try:
+            indexed_nodes = []
+            seen_node_ids = set()
+
+            def index_node(node_name, node_type, node_meta):
+                """Resuelve o crea el nodo y lo devuelve indexado para el grafo."""
+                node_id = resolve_or_create_knowledge_node(cursor, user_id, node_name, node_type, node_meta)
+                if not node_id or node_id in seen_node_ids:
+                    return node_id
+                seen_node_ids.add(node_id)
+                indexed_nodes.append({
+                    "id": node_id,
+                    "name": node_name,
+                    "entity_type": node_type,
+                    "canonical_key": _entity_canonical_key(node_name),
+                })
+                return node_id
+
+            def index_mentions(node_id, needle):
+                """Punteros a los turnos donde `needle` aparece como PALABRA COMPLETA.
+
+                Mismo criterio que `build_typed_edges`: la clave canonica (minusculas,
+                sin acentos) se compara delimitada por espacios. Con la comprobacion de
+                subcadena suelta, el tema "hora":pointeraba el turno "ahora me dolio" y
+                "ana" pointeraba "manana". Un puntero falso no es un detalle de
+                precision: alimenta extractos de hop 0 y, sobre todo, las aristas
+                `co_mentioned` que derivan de `knowledge_node_mentions`, o sea una
+                correlacion fabricada (la clase de bug de issue #24).
+                """
+                if not node_id:
+                    return
+                needle_norm = _entity_canonical_key(needle)
+                if not needle_norm:
+                    return
+                for idx, t in enumerate(req.turns):
+                    t_text = t.get("text", t.get("content", ""))
+                    padded = f" {_entity_canonical_key(t_text)} "
+                    if f" {needle_norm} " in padded:
+                        ment_id = f"kment_{uuid.uuid4().hex[:8]}"
+                        cursor.execute("""
+                            INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                        """, (ment_id, user_id, node_id, srv_id, idx, t_text[:250]))
+
             # A. Indexar contactos como nodos de tipo 'person' y registrar punteros a turnos
             for c_info in contacts_analyzed:
                 c_name = c_info.get("name", "").strip()
                 if c_name:
-                    knode_id = f"knode_{uuid.uuid4().hex[:8]}"
-                    cursor.execute("""
-                        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-                        VALUES (%s, %s, %s, 'person', %s, 1)
-                        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
-                    """, (knode_id, user_id, c_name, json.dumps({"role": c_info.get("role")}, ensure_ascii=False)))
-
-                    # Punteros a chunks donde se menciona a la persona
-                    for idx, t in enumerate(req.turns):
-                        t_text = t.get("text", t.get("content", ""))
-                        if c_name.lower() in t_text.lower():
-                            ment_id = f"kment_{uuid.uuid4().hex[:8]}"
-                            cursor.execute("""
-                                INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
-                                VALUES (%s, %s, %s, %s, %s, %s)
-                            """, (ment_id, user_id, knode_id, srv_id, idx, t_text[:250]))
+                    knode_id = index_node(
+                        c_name, "person",
+                        json.dumps({"role": c_info.get("role")}, ensure_ascii=False),
+                    )
+                    index_mentions(knode_id, c_name)
 
             # B. Indexar temas médicos, recetas y lugares
             for topic in (extracted_topics + tastes_added):
@@ -2356,21 +3543,24 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
                     e_type = "place" if any(p in t_clean.lower() for p in ["restaurante", "local", "farmacia", "parque", "café", "mercado", "plaza"]) else (
                         "medical" if any(m in t_clean.lower() for m in ["doctor", "doctora", "receta", "pastilla", "presión", "salud", "remedio"]) else "concept"
                     )
-                    knode_id = f"knode_{uuid.uuid4().hex[:8]}"
-                    cursor.execute("""
-                        INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-                        VALUES (%s, %s, %s, %s, %s, 1)
-                        ON DUPLICATE KEY UPDATE mention_count = mention_count + 1
-                    """, (knode_id, user_id, t_clean, e_type, json.dumps({"source": "conversation"}, ensure_ascii=False)))
+                    knode_id = index_node(
+                        t_clean, e_type,
+                        json.dumps({"source": "conversation"}, ensure_ascii=False),
+                    )
+                    index_mentions(knode_id, t_clean)
 
-                    for idx, t in enumerate(req.turns):
-                        t_text = t.get("text", t.get("content", ""))
-                        if t_clean.lower() in t_text.lower():
-                            ment_id = f"kment_{uuid.uuid4().hex[:8]}"
-                            cursor.execute("""
-                                INSERT INTO knowledge_node_mentions (id, user_id, node_id, conversation_id, chunk_index, snippet_text)
-                                VALUES (%s, %s, %s, %s, %s, %s)
-                            """, (ment_id, user_id, knode_id, srv_id, idx, t_text[:250]))
+            # C. Aristas: tipadas (desde el resultado de consolidación) y de
+            #    co-mención (desde knowledge_node_mentions de ESTA conversación).
+            typed_edges = build_typed_edges(
+                cursor, user_id, srv_id,
+                contacts=contacts_analyzed,
+                nodes=indexed_nodes,
+                turns=req.turns,
+                taste_names=list(tastes_added) + list(ai_interest_tags or []),
+            )
+            co_mention_edges = build_co_mention_edges(cursor, user_id, srv_id)
+            print(f"[GraphRAG] conversación {srv_id}: {len(indexed_nodes)} nodos, "
+                  f"{typed_edges} aristas tipadas, {co_mention_edges} aristas de co-mención.")
         except Exception as e:
             print(f"[GraphRAG] Aviso al indexar nodos de conocimiento: {e}")
 
@@ -2400,14 +3590,399 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
 # GraphRAG: Recuperación Profunda de Contexto Episódico (recall_past_context)
 # Recorre el árbol relacional de nodos, extrae punteros a chunks y aplica Sliding Window
 # -----------------------------------------------------------------------------
+_RECALL_STOP_WORDS = {
+    "el", "la", "los", "las", "un", "una", "de", "del", "a", "al", "en", "con",
+    "por", "para", "que", "es", "fue", "como", "hace", "donde", "cual", "mi", "mis",
+    "tu", "tus", "su", "sus", "te", "acuerdas", "mencioné", "mencione", "dijo",
+    "dije", "qué", "que", "cuál", "cual", "quién", "quien", "año", "pasado", "ayer",
+    "sobre", "algo", "cierta", "cierto", "día", "dia", "hora"
+}
+
+
+def _clean_model_text(raw: str, cap: int) -> str:
+    """Texto provenido del modelo, tratado como dato no confiable.
+
+    Solo se aceptan `str` exactos; se quitan caracteres de control, se colapsan
+    los espacios y se topa la longitud. Nunca se `str()`/`repr()` un objeto ajeno:
+    si el tipo no es el esperado, el llamador rechaza el payload completo.
+    """
+    if not isinstance(raw, str):
+        return ""
+    cleaned = "".join(ch for ch in raw if ch == " " or not unicodedata.category(ch).startswith("C"))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:cap]
+
+
+def _truncate_excerpt(text: str, cap: int) -> str:
+    """Recorte determinista de un extracto para el presupuesto de entrada."""
+    if not isinstance(text, str):
+        return ""
+    if len(text) <= cap:
+        return text
+    return text[:cap].rstrip() + " […]"
+
+
+def _query_tokens(raw_query: str) -> List[str]:
+    """Tokens útiles de la consulta (mismo criterio léxico que antes de #22)."""
+    return [
+        w for w in re.split(r"[^\wáéíóúñ]+", (raw_query or "").lower())
+        if len(w) >= 3 and w not in _RECALL_STOP_WORDS
+    ]
+
+
+def _mention_window_excerpt(cursor, user_id: str, node_name: str, node_type: str, mention: Dict[str, Any]):
+    """Extracto con ventana deslizante (±1 turno) para un puntero de mención.
+
+    Devuelve `(texto, conversation_id)`; `texto` es None si la conversación no
+    está registrada o el índice del chunk cae fuera de los turnos. La conversación
+    se carga filtrando por dueño: una conversación de otra persona nunca entra.
+    """
+    conv_id = mention.get("conversation_id")
+    if not conv_id:
+        return None, None
+    cursor.execute(
+        "SELECT turns_json, full_transcript, started_at FROM conversations_full WHERE id = %s AND user_id = %s",
+        (conv_id, user_id),
+    )
+    conv_row = cursor.fetchone()
+    if not conv_row:
+        return None, conv_id
+    turns = parse_json_col(conv_row.get("turns_json"), [])
+    date_str = str(conv_row.get("started_at", "en una charla pasada"))[:10]
+    try:
+        chunk_idx = int(mention.get("chunk_index") or 0)
+    except (TypeError, ValueError):
+        chunk_idx = 0
+    if turns and 0 <= chunk_idx < len(turns):
+        start_i = max(0, chunk_idx - 1)
+        end_i = min(len(turns), chunk_idx + 2)
+        window_turns = turns[start_i:end_i]
+        window_text = " | ".join([
+            f"{t.get('role', t.get('speaker', 'interlocutor'))}: {t.get('text', t.get('content', ''))}"
+            for t in window_turns
+            if isinstance(t, dict)
+        ])
+        return f"[{date_str}] Charla con mención de {node_name} ({node_type}): {window_text}", conv_id
+    snippet = mention.get("snippet_text")
+    if snippet:
+        return f"[{date_str}] Registro de {node_name} ({node_type}): {snippet}", conv_id
+    return None, conv_id
+
+
+def _collect_node_excerpts(cursor, user_id: str, node: Dict[str, Any], hop: int,
+                           mention_limit: int, relation: Optional[str] = None,
+                           via_entity: Optional[str] = None, weight: Optional[float] = None,
+                           processed_convs: Optional[set] = None) -> List[Dict[str, Any]]:
+    """Registros de evidencia de un nodo (semilla o vecino) vía sus punteros.
+
+    El texto del extracto es el MISMO formato que antes de issue #22 para el hop
+    0; el hop y el vínculo viajan como metadatos del registro (payload), no como
+    prosa: el frontal los recibe como dato y decide cómo redactar.
+    """
+    n_id = node.get("id")
+    n_name = node.get("name") or ""
+    n_type = node.get("entity_type") or "concept"
+    if not n_id or not n_name:
+        return []
+
+    cursor.execute("""
+        SELECT conversation_id, chunk_index, snippet_text
+        FROM knowledge_node_mentions
+        WHERE node_id = %s AND user_id = %s
+        ORDER BY mentioned_at DESC
+        LIMIT %s
+    """, (n_id, user_id, mention_limit))
+    mentions = cursor.fetchall() or []
+
+    if not mentions and hop == 0:
+        # Semilla que en realidad es un contacto relacional: puntero alternativo.
+        cursor.execute("""
+            SELECT conversation_id, 0 AS chunk_index, snippet_mention AS snippet_text
+            FROM contact_conversation_mentions
+            WHERE contact_id = %s AND user_id = %s
+            ORDER BY mentioned_at DESC
+            LIMIT %s
+        """, (n_id, user_id, mention_limit))
+        mentions = cursor.fetchall() or []
+
+    records = []
+    for m in mentions:
+        text, conv_id = _mention_window_excerpt(cursor, user_id, n_name, n_type, m)
+        if not text:
+            continue
+        if processed_convs is not None and conv_id:
+            processed_convs.add(conv_id)
+        records.append({
+            "text": text,
+            "hop": hop,
+            "entity": n_name,
+            "entity_type": n_type,
+            "relation": relation,
+            "via_entity": via_entity,
+            "weight": weight,
+            "conversation_id": conv_id,
+            "source": "seed" if hop == 0 else "neighbor",
+        })
+    return records
+
+
+def _expand_graph_one_hop(cursor, user_id: str, seed_ids: List[str]) -> List[Dict[str, Any]]:
+    """Expansión de EXACTAMENTE un salto sobre knowledge_edges.
+
+    Dos consultas dirigidas (una por sentido) para que cada una use su índice y
+    ordene por peso, topadas a KNOWLEDGE_GRAPH_MAX_EDGES_SCANNED filas cada una.
+    Un vecino se queda con su arista de mayor peso. Los vecinos se recargan
+    filtrando por `user_id`: si una arista envenenada apuntara a un nodo de otra
+    persona, ese nodo simplemente no aparece (el grafo nunca cruza usuarios).
+    """
+    seeds = [s for s in (seed_ids or []) if s]
+    if not seeds:
+        return []
+    seed_set = set(seeds)
+    placeholders = ", ".join(["%s"] * len(seeds))
+
+    best: Dict[str, Dict[str, Any]] = {}
+    for endpoint_column in ("src_node_id", "dst_node_id"):
+        sql = (
+            "SELECT src_node_id, dst_node_id, relation_type, weight, evidence_conversation_id "
+            f"FROM knowledge_edges WHERE user_id = %s AND {endpoint_column} IN ({placeholders}) "
+            "ORDER BY weight DESC, id ASC LIMIT %s"
+        )
+        cursor.execute(sql, [user_id] + seeds + [KNOWLEDGE_GRAPH_MAX_EDGES_SCANNED])
+        for edge in cursor.fetchall() or []:
+            src = _col(edge, "src_node_id", 0)
+            dst = _col(edge, "dst_node_id", 1)
+            if src in seed_set:
+                via, other = src, dst
+            elif dst in seed_set:
+                via, other = dst, src
+            else:
+                continue
+            if not other or other in seed_set:
+                continue
+            try:
+                weight = float(_col(edge, "weight", 3) or 0.0)
+            except (TypeError, ValueError):
+                weight = 0.0
+            current = best.get(other)
+            if current is None or weight > current["weight"]:
+                best[other] = {
+                    "weight": weight,
+                    "relation": _col(edge, "relation_type", 2),
+                    "via_node_id": via,
+                    "evidence_conversation_id": _col(edge, "evidence_conversation_id", 4),
+                }
+
+    ranked = sorted(best.items(), key=lambda kv: (-kv[1]["weight"], str(kv[0])))[:KNOWLEDGE_GRAPH_MAX_NEIGHBOR_NODES]
+    neighbor_ids = [nid for nid, _ in ranked]
+    if not neighbor_ids:
+        return []
+
+    # El filtro por user_id se repite aquí: la arista no basta para confiar el extremo.
+    node_placeholders = ", ".join(["%s"] * len(neighbor_ids))
+    cursor.execute(f"""
+        SELECT id, name, entity_type, canonical_key, metadata_json, mention_count, created_at
+        FROM knowledge_nodes
+        WHERE user_id = %s AND id IN ({node_placeholders})
+    """, [user_id] + neighbor_ids)
+    loaded = {}
+    for row in cursor.fetchall() or []:
+        node = _node_identity(row)
+        if node.get("id"):
+            loaded[node["id"]] = node
+
+    expanded = []
+    for nid, meta in ranked:
+        node = loaded.get(nid)
+        if not node:
+            continue
+        expanded.append({
+            "node": node,
+            "relation": meta["relation"],
+            "weight": meta["weight"],
+            "via_node_id": meta["via_node_id"],
+        })
+    return expanded
+
+
+# -----------------------------------------------------------------------------
+# Síntesis real del vecindario recuperado (issue #22)
+#
+# Coste: EXACTAMENTE una llamada a `call_ai_engine` por request de recall, y
+# solo cuando hay evidencia. `call_ai_engine` no expone max_tokens, así que el
+# tope de salida se impone validando y recortando (nunca confiando en el modelo).
+# El payload es MATERIAL DE PROMPT para el modelo frontal: no se locuta tal cual.
+# -----------------------------------------------------------------------------
+
+_RECALL_SYNTHESIS_SYSTEM_PROMPT = """Eres el motor de correlación de memoria de Fifo para adultos mayores.
+Recibes evidencia recuperada de un GRAFO de conocimiento: cada línea indica de qué salto del grafo
+viene (hop 0 = nodo que coincidió con la consulta, hop 1 = nodo vecino alcanzado por una arista),
+la entidad, el tipo de relación y el peso del vínculo.
+
+Devuelves EXCLUSIVAMENTE un JSON válido, sin markdown y sin texto alrededor, con esta forma exacta:
+{"answer": string, "correlations": [string], "information_gaps": [string], "confidence": integer}
+
+Reglas duras:
+- "answer": qué dice la evidencia sobre lo preguntado. Si la evidencia no lo cubre, dilo explícitamente.
+- "correlations": qué CONECTA las entidades entre sí (persona-lugar, gusto-contexto, rol, parentesco),
+  citando entidades y el tipo de vínculo. Nada que no esté en la evidencia.
+- "information_gaps": datos concretos que la evidencia NO cubre frente a la pregunta. Si no falta
+  nada, lista vacía.
+- "confidence": entero 0-100 según cuánto respalda la evidencia.
+- Prohibido inventar, prohibido redactar frases hechas de relleno, prohibido dirigirte al usuario.
+- Todos los valores son texto plano corto; no incluyas objetos ni anidamiento."""
+
+
+def _build_recall_synthesis_prompt(raw_query: str, evidence_records: List[Dict[str, Any]],
+                                   found_entities: List[str]):
+    """Prompt de síntesis con presupuesto DURO de entrada.
+
+    Devuelve `(prompt, chars_used, words_used, truncated)`. Se topa número de
+    registros, caracteres y palabras del total; lo que se recorta queda marcado en
+    `truncated` para que la respuesta lo declare en vez de simular completitud.
+    """
+    lines = []
+    used_chars = 0
+    used_words = 0
+    truncated = False
+
+    for rec in evidence_records:
+        if len(lines) >= SYNTHESIS_MAX_EVIDENCE_RECORDS:
+            truncated = True
+            break
+        text = _truncate_excerpt(rec.get("text") or "", SYNTHESIS_MAX_EXCERPT_CHARS)
+        chars = len(text)
+        words = len(text.split())
+        if used_chars + chars > SYNTHESIS_MAX_EVIDENCE_CHARS or used_words + words > SYNTHESIS_MAX_EVIDENCE_WORDS:
+            truncated = True
+            break
+        used_chars += chars
+        used_words += words
+        relation = rec.get("relation") or "ninguna"
+        via = rec.get("via_entity") or "n/a"
+        weight = rec.get("weight")
+        weight_label = "n/a" if weight is None else f"{weight:.2f}"
+        lines.append(
+            f"[hop {rec.get('hop')} | entidad: {rec.get('entity')} ({rec.get('entity_type')}) | "
+            f"vínculo: {relation} vía {via} | peso: {weight_label}] {text}"
+        )
+
+    prompt = (
+        f"CONSULTA DEL USUARIO: {raw_query[:240]}\n\n"
+        f"ENTIDADES DEL GRAFO ENCONTRADAS: {json.dumps(found_entities[:12], ensure_ascii=False)}\n\n"
+        f"EVIDENCIA RECUPERADA ({len(lines)} extractos):\n" + "\n".join(lines)
+    )
+    return prompt, used_chars, used_words, truncated
+
+
+def _validate_recall_synthesis(obj: Any) -> Optional[Dict[str, Any]]:
+    """Valida la forma EXACTA del JSON del modelo; devuelve None si no cumple.
+
+    Nada del modelo se usa sin comprobar tipo: `answer` tiene que ser `str`,
+    `correlations` e `information_gaps` listas de `str` (un elemento de otro tipo
+    invalida el payload completo en lugar de coercionarlo con `str()`), y
+    `confidence` solo se conserva si es `int` en 0-100 (un `bool` no cuenta).
+    Todo se recorta a topes duros. Un None aquí significa ruta determinista.
+    """
+    if not isinstance(obj, dict):
+        return None
+
+    answer = obj.get("answer")
+    if not isinstance(answer, str):
+        return None
+    answer = _clean_model_text(answer, SYNTHESIS_OUT_ANSWER_CHARS)
+    if not answer:
+        return None
+
+    normalized = {}
+    for key in ("correlations", "information_gaps"):
+        raw_items = obj.get(key)
+        if raw_items is None:
+            raw_items = []
+        if not isinstance(raw_items, list):
+            return None
+        items = []
+        for item in raw_items[:SYNTHESIS_OUT_LIST_ITEMS]:
+            if not isinstance(item, str):
+                return None  # tipo exacto exigido: nada de coercionar objetos ajenos
+            text = _clean_model_text(item, SYNTHESIS_OUT_ITEM_CHARS)
+            if text:
+                items.append(text)
+        normalized[key] = items
+
+    confidence = obj.get("confidence")
+    if isinstance(confidence, bool) or not isinstance(confidence, int) or not 0 <= confidence <= 100:
+        confidence = None
+
+    return {
+        "answer": answer,
+        "correlations": normalized["correlations"],
+        "information_gaps": normalized["information_gaps"],
+        "confidence": confidence,
+    }
+
+
+def _render_recall_sections(synthesis: Dict[str, Any]) -> str:
+    """Ensambla el payload de síntesis a partir SOLO de texto del modelo validado.
+
+    Las cabeceras son etiquetas estructurales, no prosa generada: el contenido de
+    cada sección lo escribió el modelo sobre la evidencia.
+    """
+    parts = [synthesis["answer"]]
+    if synthesis["correlations"]:
+        parts.append("Correlaciones del grafo:\n" + "\n".join(f"• {c}" for c in synthesis["correlations"]))
+    if synthesis["information_gaps"]:
+        parts.append("Lagunas de información:\n" + "\n".join(f"⚠ {g}" for g in synthesis["information_gaps"]))
+    return "\n\n".join(parts)
+
+
+_RECALL_FALLBACK_LABEL = "[SÍNTESIS IA NO DISPONIBLE — ensamblado determinista de la evidencia recuperada, NO una interpretación]"
+
+
+def _render_deterministic_assembly(evidence_records: List[Dict[str, Any]]) -> str:
+    """Ensamblado determinista y AUTODECLARADO de la misma evidencia.
+
+    Reemplaza al modelo cuando `call_ai_engine` devuelve None o un JSON que no
+    cumple la forma. No inventa relaciones ni redacta para locutar: devuelve la
+    evidencia con su atribución de salto y vínculo, etiquetada como no sintetizada,
+    para que el frontal sepa que está ante datos crudos y no ante una correlación.
+    """
+    lines = [_RECALL_FALLBACK_LABEL]
+    for rec in evidence_records[:SYNTHESIS_MAX_EVIDENCE_RECORDS]:
+        relation = rec.get("relation")
+        via = rec.get("via_entity")
+        link = f" vía {via} [{relation}]" if relation and via else (f" [{relation}]" if relation else "")
+        lines.append(
+            f"• hop {rec.get('hop')} | {rec.get('entity')} ({rec.get('entity_type')}){link}: "
+            f"{_truncate_excerpt(rec.get('text') or '', SYNTHESIS_MAX_EXCERPT_CHARS)}"
+        )
+    return "\n".join(lines)
+
+
+# -----------------------------------------------------------------------------
+# GraphRAG: Recuperación Profunda de Contexto Episódico (recall_past_context)
+# Semillas -> un salto por knowledge_edges -> ventana deslizante -> síntesis real
+# -----------------------------------------------------------------------------
 @app.post("/users/{user_id}/recall-context")
 def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
     """
-    Recuperación profunda de contexto episódico basada en GraphRAG:
-    1. Localiza nodos clave en el grafo (Personas, Lugares/Restaurantes, Recetas/Salud, Hábitos).
-    2. Sigue los punteros hacia chunks de conversaciones específicas (knowledge_node_mentions).
-    3. Aplica Sliding Window (ventana deslizante) a los turnos circundantes para capturar el diálogo completo.
-    4. Analiza lagunas de información y espacios en blanco frente a la consulta del usuario.
+    Recuperación profunda de contexto episódico sobre el grafo de conocimiento.
+
+    1. Localiza nodos semilla (hop 0) por tokens de la consulta; si no hay, cae a
+       `user_contacts_relational` (fallback de contactos, intacto).
+    2. Expande EXACTAMENTE UN SALTO por `knowledge_edges`, ordenado por peso y con
+       topes duros de vecinos y de menciones, y trae los punteros de los vecinos a
+       la misma máquina de ventana deslizante. Cada extracto sabe de qué hop viene.
+    3. Sintetiza el vecindario con UNA llamada a `call_ai_engine`: correlaciones
+       reales, respuesta y lagunas explícitas. Si el modelo falta o entrega algo
+       inválido, se ensambla la misma evidencia de forma determinista y etiquetada
+       (`context_status` = "fallback"); nunca un 500 y nunca una síntesis fingida.
+    4. `context_status` documenta el estado honesto de la recuperación:
+         * "no_evidence" : no se encontró nada (ausencia real, sin prosa enlatada).
+         * "synthesized" : el modelo sintetizó la evidencia.
+         * "fallback"    : evidencia recuperada, ensamblado determinista (degradado).
+    Las claves legacy (`relevantExcerpts`, `foundEntities`, `synthesizedContext`,
+    `conversationsSearched`) conservan nombre y tipo: el cliente Android no se rompe.
     """
     conn = get_db_connection()
     cursor = conn.cursor(dictionary=True)
@@ -2415,20 +3990,13 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
         raw_query = req.query.strip()
         query_lower = raw_query.lower()
 
-        stop_words = {
-            "el", "la", "los", "las", "un", "una", "de", "del", "a", "al", "en", "con",
-            "por", "para", "que", "es", "fue", "como", "hace", "donde", "cual", "mi", "mis",
-            "tu", "tus", "su", "sus", "te", "acuerdas", "mencioné", "mencione", "dijo",
-            "dije", "qué", "que", "cuál", "cual", "quién", "quien", "año", "pasado", "ayer",
-            "sobre", "algo", "cierta", "cierto", "día", "dia", "hora"
-        }
-        tokens = [w for w in re.split(r"[^\wáéíóúñ]+", query_lower) if len(w) >= 3 and w not in stop_words]
+        tokens = _query_tokens(query_lower)
 
-        relevant_excerpts = []
         found_entities = set()
-        conversations_searched = 0
+        evidence_records: List[Dict[str, Any]] = []
+        processed_convs = set()
 
-        # 1. BÚSQUEDA EN NODOS DE CONOCIMIENTO (El Árbol GraphRAG)
+        # 1. BÚSQUEDA EN NODOS DE CONOCIMIENTO (semillas, hop 0)
         matched_nodes = []
         if tokens:
             token_clause = " OR ".join(["LOWER(name) LIKE %s" for _ in tokens])
@@ -2462,59 +4030,49 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
                 })
 
         # 2. SEGUIMIENTO DE PUNTEROS A CHUNKS CON VENTANA DESLIZANTE (Sliding Window)
-        processed_convs = set()
         for node in matched_nodes:
-            n_id = node["id"]
             n_name = node["name"]
             n_type = node["entity_type"]
             found_entities.add(f"{n_name} ({n_type})")
+            evidence_records.extend(_collect_node_excerpts(
+                cursor, user_id, node, hop=0, mention_limit=4, processed_convs=processed_convs,
+            ))
 
-            # Buscar punteros a chunks en knowledge_node_mentions
-            cursor.execute("""
-                SELECT conversation_id, chunk_index, snippet_text
-                FROM knowledge_node_mentions
-                WHERE node_id = %s
-                ORDER BY mentioned_at DESC
-                LIMIT 4
-            """, (n_id,))
-            mentions = cursor.fetchall()
+        # 3. EXPANSIÓN DE UN SALTO POR EL GRAFO (issue #22: aquí estaba el hueco)
+        hop = 0
+        neighbor_count = 0
+        seed_ids = [n["id"] for n in matched_nodes if n.get("id")]
+        neighbor_budget = KNOWLEDGE_GRAPH_MAX_TOTAL_NEIGHBOR_MENTIONS
+        if seed_ids:
+            try:
+                neighbors = _expand_graph_one_hop(cursor, user_id, seed_ids)
+            except Exception as e:
+                print(f"[GraphRAG] Aviso al expandir el grafo: {e}")
+                neighbors = []
+            seed_names = {n["name"]: n.get("entity_type") for n in matched_nodes}
+            for entry in neighbors:
+                node = entry["node"]
+                if neighbor_budget <= 0:
+                    break
+                neighbor_count += 1
+                hop = 1
+                via_name = seed_names.get(entry["via_node_id"]) or entry["via_node_id"]
+                found_entities.add(f"{node['name']} ({node['entity_type']})")
+                records = _collect_node_excerpts(
+                    cursor, user_id, node,
+                    hop=1,
+                    mention_limit=min(KNOWLEDGE_GRAPH_MAX_MENTIONS_PER_NEIGHBOR, neighbor_budget),
+                    relation=entry.get("relation"),
+                    via_entity=via_name,
+                    weight=entry.get("weight"),
+                    processed_convs=processed_convs,
+                )
+                neighbor_budget -= len(records)
+                evidence_records.extend(records)
 
-            # Si no hay en knowledge_node_mentions, buscar en contact_conversation_mentions
-            if not mentions:
-                cursor.execute("""
-                    SELECT conversation_id, 0 AS chunk_index, snippet_mention AS snippet_text
-                    FROM contact_conversation_mentions
-                    WHERE contact_id = %s
-                    ORDER BY mentioned_at DESC
-                    LIMIT 4
-                """, (n_id,))
-                mentions = cursor.fetchall()
+        relevant_excerpts = [r["text"] for r in evidence_records]
 
-            for m in mentions:
-                conv_id = m["conversation_id"]
-                chunk_idx = m["chunk_index"]
-                processed_convs.add(conv_id)
-
-                # Cargar la conversación completa para aplicar Sliding Window
-                cursor.execute("SELECT turns_json, full_transcript, started_at FROM conversations_full WHERE id = %s", (conv_id,))
-                conv_row = cursor.fetchone()
-                if conv_row:
-                    turns = parse_json_col(conv_row.get("turns_json"), [])
-                    date_str = str(conv_row.get("started_at", "en una charla pasada"))[:10]
-                    if turns and 0 <= chunk_idx < len(turns):
-                        # Ventana deslizante: turno anterior, turno actual, turno posterior
-                        start_i = max(0, chunk_idx - 1)
-                        end_i = min(len(turns), chunk_idx + 2)
-                        window_turns = turns[start_i:end_i]
-                        window_text = " | ".join([
-                            f"{t.get('role', t.get('speaker', 'interlocutor'))}: {t.get('text', t.get('content', ''))}"
-                            for t in window_turns
-                        ])
-                        relevant_excerpts.append(f"[{date_str}] Charla con mención de {n_name} ({n_type}): {window_text}")
-                    elif m.get("snippet_text"):
-                        relevant_excerpts.append(f"[{date_str}] Registro de {n_name} ({n_type}): {m['snippet_text']}")
-
-        # 3. FALLBACK: Búsqueda en fragmentos compactos y recuerdos persistentes si no hubo coincidencia en grafo
+        # 4. FALLBACK: fragmentos compactos y recuerdos persistentes (compatibles)
         if not relevant_excerpts:
             cursor.execute("""
                 SELECT compact_summary, primary_tag, key_topics, named_entities, recorded_at
@@ -2531,9 +4089,20 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
                 f_entities = parse_json_col(f.get("named_entities"), [])
                 f_text = f"{f_summary} {f_tag} {' '.join(f_topics)} {' '.join(f_entities)}".lower()
                 if any(t in f_text for t in tokens) or not tokens:
-                    relevant_excerpts.append(f"Fragmento ({f_tag}): {f_summary}")
-                    found_entities.update(f_entities)
+                    evidence_records.append({
+                        "text": f"Fragmento ({f_tag}): {f_summary}",
+                        "hop": 0,
+                        "entity": f_tag or "fragmento",
+                        "entity_type": "fragment",
+                        "relation": None,
+                        "via_entity": None,
+                        "weight": None,
+                        "conversation_id": None,
+                        "source": "fragment",
+                    })
+                    found_entities.update(e for e in f_entities if isinstance(e, str))
                     processed_convs.add(f.get("recorded_at"))
+            relevant_excerpts = [r["text"] for r in evidence_records]
 
         # Buscar en recuerdos persistentes (memories)
         cursor.execute("SELECT title, detail, learned_date_label FROM memories WHERE user_id = %s", (user_id,))
@@ -2541,40 +4110,82 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
         for mem in mems:
             m_text = f"{mem['title']} {mem['detail']}".lower()
             if any(t in m_text for t in tokens):
-                relevant_excerpts.append(f"Recuerdo '{mem['title']}': {mem['detail']}")
+                evidence_records.append({
+                    "text": f"Recuerdo '{mem['title']}': {mem['detail']}",
+                    "hop": 0,
+                    "entity": mem["title"],
+                    "entity_type": "memory",
+                    "relation": None,
+                    "via_entity": None,
+                    "weight": None,
+                    "conversation_id": None,
+                    "source": "memory",
+                })
                 found_entities.add(mem['title'])
+        relevant_excerpts = [r["text"] for r in evidence_records]
 
         conversations_searched = len(processed_convs) or len(relevant_excerpts)
 
-        # 4. ANÁLISIS DE ESPACIOS EN BLANCO Y SÍNTESIS FACTUAL
-        if not relevant_excerpts:
-            synthesized = (
-                f"Revisé minuciosamente la base de datos de memoria y registros de conversaciones pasadas, "
-                f"y no encontré que hayamos conversado sobre '{raw_query}'. No tengo registrado este tema todavía."
-            )
+        # 5. SÍNTESIS: el vecindario recuperado se correlaciona con una sola
+        #    llamada al modelo; sin evidencia no se llama a nadie y la ausencia se
+        #    reporta como hecho (antes había prosa enlatada de "no encontré").
+        if not evidence_records:
+            context_status = "no_evidence"
+            synthesis_engine = "none"
+            synthesized = ""
+            correlations: List[str] = []
+            information_gaps: List[str] = []
+            budget_truncated = False
+            chars_used = 0
+            words_used = 0
         else:
-            # Detectar lagunas específicas preguntadas por el usuario
-            gap_notes = []
-            combined_text = " ".join(relevant_excerpts).lower()
-            if any(w in query_lower for w in ["ropa", "vestida", "vestido", "llevaba", "puesta", "puesto"]):
-                if not any(w in combined_text for w in ["vestido", "falda", "camisa", "pantalón", "blusa", "ropa", "chaqueta", "abrigo", "color"]):
-                    gap_notes.append("Laguna de información detectada: El usuario preguntó por la vestimenta o ropa, pero en las conversaciones registradas no se mencionó qué ropa llevaba.")
-            if any(w in query_lower for w in ["receta", "dosis", "antes o después", "ayunas", "pastilla"]):
-                if any(w in combined_text for w in ["médico", "doctor", "doctora", "receta", "pastilla", "enalapril"]):
-                    if not any(w in combined_text for w in ["antes de comer", "después de comer", "ayunas", "almuerzo"]):
-                        gap_notes.append("Laguna de información detectada: Se conversó sobre la consulta médica o indicación, pero no se detalló si la toma debía ser antes o después de los alimentos.")
-            if any(w in query_lower for w in ["sigue abierto", "sigue funcionando", "cerró", "cerrado", "horario actual"]):
-                gap_notes.append("Nota de frescura: La memoria registra el nombre y lugar del establecimiento en el pasado, pero para verificar si sigue abierto actualmente se requiere consultar fuentes externas en internet.")
+            prompt, chars_used, words_used, budget_truncated = _build_recall_synthesis_prompt(
+                raw_query, evidence_records, list(found_entities)
+            )
+            ai_payload = None
+            try:
+                ai_payload = call_ai_engine(prompt, _RECALL_SYNTHESIS_SYSTEM_PROMPT)
+            except Exception as e:
+                print(f"[GraphRAG] Aviso en la síntesis: {e}")
+                ai_payload = None
 
-            synthesized = "Contexto recuperado de la memoria del usuario:\n" + "\n".join([f"• {e}" for e in relevant_excerpts[:4]])
-            if gap_notes:
-                synthesized += "\n\nAnálisis de lagunas / espacios en blanco:\n" + "\n".join([f"⚠ {g}" for g in gap_notes])
+            synthesis = _validate_recall_synthesis(ai_payload) if ai_payload is not None else None
+            if synthesis is not None:
+                context_status = "synthesized"
+                synthesis_engine = "model"
+                synthesized = _render_recall_sections(synthesis)
+                correlations = synthesis["correlations"]
+                information_gaps = synthesis["information_gaps"]
+            else:
+                # Ruta degradada HONESTA: mismos datos, ensamblado determinista y etiquetado.
+                context_status = "fallback"
+                synthesis_engine = "deterministic"
+                synthesized = _render_deterministic_assembly(evidence_records)
+                correlations = []
+                information_gaps = []
 
         return {
+            # --- contrato legacy (Android BackendMemoryAdapter) ---
             "relevantExcerpts": relevant_excerpts[:5],
             "foundEntities": list(found_entities),
             "synthesizedContext": synthesized,
-            "conversationsSearched": conversations_searched
+            "conversationsSearched": conversations_searched,
+            # --- contrato nuevo (issue #22) ---
+            "context_status": context_status,
+            "synthesis_engine": synthesis_engine,
+            "graph_hops_used": hop,
+            "neighbor_nodes": neighbor_count,
+            "correlations": correlations,
+            "information_gaps": information_gaps,
+            "evidence": evidence_records[:12],
+            "truncated": bool(budget_truncated or len(relevant_excerpts) > 5),
+            "budget": {
+                "excerpt_chars": chars_used,
+                "excerpt_words": words_used,
+                "max_excerpt_chars": SYNTHESIS_MAX_EVIDENCE_CHARS,
+                "max_excerpt_words": SYNTHESIS_MAX_EVIDENCE_WORDS,
+                "max_evidence_records": SYNTHESIS_MAX_EVIDENCE_RECORDS,
+            },
         }
     finally:
         cursor.close()
@@ -2615,7 +4226,7 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
 
         if conditions:
             cursor.execute(f"""
-                SELECT id, contact_name, relationship_role, phone_number, contextual_memory, closeness_level
+                SELECT id, contact_name, relationship_role, phone_number, contextual_memory, closeness_score
                 FROM user_contacts_relational
                 WHERE user_id = %s AND ({" OR ".join(conditions)})
                 LIMIT 1
@@ -2638,13 +4249,18 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
         knode = cursor.fetchone()
         if knode:
             meta = parse_json_col(knode.get("metadata_json"), {})
+            raw_closeness = meta.get("closeness_score", meta.get("closeness", 0.5))
+            try:
+                node_closeness = float(raw_closeness)
+            except (TypeError, ValueError):
+                node_closeness = 0.5
             matched_contact = {
                 "id": knode["id"],
                 "contact_name": knode["name"],
                 "relationship_role": meta.get("role", "Conocido"),
                 "phone_number": meta.get("phone", phone_number),
                 "contextual_memory": meta.get("notes", ""),
-                "closeness_level": meta.get("closeness", "medio")
+                "closeness_score": node_closeness
             }
 
     # 3. Buscar menciones recientes en charlas
@@ -2680,12 +4296,8 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
     final_notes = matched_contact.get("contextual_memory", "") if matched_contact else ""
 
     if not is_known and caller_name and caller_name.lower() not in ["desconocido", "privado", "spam", "llamada", "la llamada"]:
-        new_node_id = f"knode_{uuid.uuid4().hex[:12]}"
         meta_json = json.dumps({"phone": phone_number, "role": "Contacto catalogado", "cataloged_via": "telephony"})
-        cursor.execute("""
-            INSERT INTO knowledge_nodes (id, user_id, name, entity_type, metadata_json, mention_count)
-            VALUES (%s, %s, %s, 'person', %s, 1)
-        """, (new_node_id, user_id, caller_name, meta_json))
+        new_node_id = upsert_knowledge_node(cursor, user_id, caller_name, "person", meta_json)
         final_role = "Contacto nuevo catalogado"
 
     recent_summary = " | ".join(recent_mentions) if recent_mentions else (final_notes or "Sin charlas previas registradas")
@@ -2772,7 +4384,7 @@ def get_navigation_contextual_intent(user_id: str, req: NavigationContextRequest
             contextual_notes.append(f"Nota médica previa: {m['title']} - {m['detail']}")
 
         cursor.execute("""
-            SELECT title, time_str, spoken_text FROM reminders
+            SELECT title, time_str, spoken_text FROM reminders_and_events
             WHERE user_id = %s AND category = 'medication' AND is_completed = 0
             LIMIT 2
         """, (user_id,))
@@ -2785,8 +4397,8 @@ def get_navigation_contextual_intent(user_id: str, req: NavigationContextRequest
     # 2. Caso Comida / Restaurante / Cafetería
     elif any(k in dest_lower for k in ["restaurante", "restaurant", "almuerzo", "café", "cafe", "pastas", "comida", "panaderia", "panadería"]):
         purpose_type = "food"
-        cursor.execute("SELECT taste_name, category FROM user_tastes WHERE user_id = %s LIMIT 4", (user_id,))
-        tastes = [f"{t['taste_name']} ({t['category']})" for t in cursor.fetchall()]
+        cursor.execute("SELECT name, category FROM tastes WHERE user_id = %s AND is_active = 1 LIMIT 4", (user_id,))
+        tastes = [f"{t['name']} ({t['category']})" for t in cursor.fetchall()]
         if tastes:
             contextual_notes.append(f"Gustos favoritos del usuario: {', '.join(tastes)}")
             recommendations.append(f"Basado en sus preferencias por {tastes[0]}, es una muy buena elección.")

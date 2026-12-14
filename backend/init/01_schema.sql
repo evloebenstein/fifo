@@ -336,6 +336,77 @@ CREATE TABLE IF NOT EXISTS contact_conversation_mentions (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
 
 -- -----------------------------------------------------------------------------
+-- 2.11.2. Tabla: knowledge_nodes (Nodos del Grafo de Conocimiento, GraphRAG)
+-- ENTIDAD del grafo: persona, lugar, tema médico, hábito u objeto. La definición
+-- DEBE coincidir con el CREATE TABLE de ensure_schema_migrations() en
+-- backend/api/main.py (lección de issue #20: schema declarativo y migración
+-- pueden no divergir). Issue #22 añade canonical_key: la forma normalizada del
+-- nombre (minúsculas, sin acentos, sin títulos, sin ruido inicial) que permite
+-- resolver "doña Carmen" / "Carmen González" / "Carmen" a un nodo canónico.
+-- canonical_key se normaliza en Python para replicar la insensibilidad de
+-- acentos y mayúsculas de la collation utf8mb4_es_0900_ai_ci.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS knowledge_nodes (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL COMMENT 'Dueño del nodo: el grafo NUNCA cruza user_id',
+    name VARCHAR(160) NOT NULL COMMENT 'Nombre de la entidad tal como se escribió por primera vez',
+    entity_type VARCHAR(60) NOT NULL DEFAULT 'concept' COMMENT 'person, place, medical, routine, object, concept',
+    canonical_key VARCHAR(160) NULL DEFAULT NULL COMMENT 'Clave normalizada para resolución de entidades (issue #22)',
+    metadata_json JSON NULL DEFAULT NULL COMMENT 'Enriquecimiento: role, aliases, source, notes, etc.',
+    mention_count INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Menciones acumuladas en conversaciones',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_knodes_user_type (user_id, entity_type),
+    INDEX idx_knodes_user_canon (user_id, entity_type, canonical_key),
+    UNIQUE KEY uq_knodes_user_name (user_id, name, entity_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
+
+-- -----------------------------------------------------------------------------
+-- 2.11.3. Tabla: knowledge_node_mentions (Punteros nodo -> chunk de conversación)
+-- Punteros que alimentan la ventana deslizante del recall. `user_id` se duplica
+-- a propósito para poder filtrar por dueño sin joins en el camino de lectura.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS knowledge_node_mentions (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    node_id VARCHAR(64) NOT NULL COMMENT 'knowledge_nodes.id (reapuntado al sobrevivir en un merge, issue #22)',
+    conversation_id VARCHAR(64) NOT NULL COMMENT 'ID de la conversación completa (srv_conv_...)',
+    chunk_index INT NOT NULL DEFAULT 0 COMMENT 'Índice del turno dentro de turns_json (centro de la ventana)',
+    snippet_text TEXT NOT NULL COMMENT 'Texto del turno mencionado',
+    mentioned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_kmention_node_conv (node_id, conversation_id),
+    INDEX idx_kmention_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
+
+-- -----------------------------------------------------------------------------
+-- 2.11.4. Tabla: knowledge_edges (Aristas del Grafo de Conocimiento, issue #22)
+-- Sin esta tabla no hay grafo: el recall solo podía seguir punteros del nodo
+-- semilla. Una arista conecta DOS NODOS DEL MISMO USUARIO con un tipo de
+-- relación (vocabulario en main.py: _KNOWLEDGE_EDGE_RELATIONS), un peso
+-- acumulado y la conversación que la justifica.
+--   * UNIQUE (user_id, src_node_id, dst_node_id, relation_type): la misma
+--     relación no se duplica; el upsert sube `weight` (monótono, topado).
+--   * Los índices cubren la expansión en ambos sentidos (src y dst).
+--   * Las aristas simétricas (co_mentioned) se guardan con los ids de extremo
+--     ordenados (src < dst) para que el UNIQUE las colapse de verdad.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS knowledge_edges (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL COMMENT 'Dueño de la arista: src y dst son nodos de ESTE usuario',
+    src_node_id VARCHAR(64) NOT NULL COMMENT 'knowledge_nodes.id del extremo origen',
+    dst_node_id VARCHAR(64) NOT NULL COMMENT 'knowledge_nodes.id del extremo destino',
+    relation_type VARCHAR(60) NOT NULL COMMENT 'co_mentioned, has_role, family_of, located_at, related_to_medical, interested_in',
+    weight FLOAT NOT NULL DEFAULT 1.0 COMMENT 'Fuerza acumulada del vínculo (sube por re-co-mención, topado)',
+    evidence_conversation_id VARCHAR(64) NULL DEFAULT NULL COMMENT 'Conversación que sustentó la arista',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_kedges_user_pair_rel (user_id, src_node_id, dst_node_id, relation_type),
+    INDEX idx_kedges_user_src_weight (user_id, src_node_id, weight),
+    INDEX idx_kedges_user_dst_weight (user_id, dst_node_id, weight),
+    INDEX idx_kedges_evidence (user_id, evidence_conversation_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_es_0900_ai_ci;
+
+-- -----------------------------------------------------------------------------
 -- 2.12. Tabla: user_daily_routines (Patrones y Hábitos de Vida Diaria)
 -- Registra rutinas circadianas (mañana, mediodía, tarde, noche) detectadas
 -- a partir de diálogos continuos y actividades.
