@@ -15,7 +15,7 @@ Componentes reutilizables, modales interactivos y elementos visuales de la inter
 | [`FifoDeviceFinderDialog.kt`](FifoDeviceFinderDialog.kt) | **Radar de Búsqueda del Robot**: Medidor de intensidad de señal RSSI con botón para activar alarma sonora y destellos en el ESP32 para encontrar el robot en el hogar. |
 | [`BreathingExerciseDialog.kt`](BreathingExerciseDialog.kt) | **Ejercicio de Respiración Guiada**: Animación relajante con guía auditiva para calmar la ansiedad en adultos mayores (inhalar, sostener, exhalar). |
 | [`CallAssistantGuideDialog.kt`](CallAssistantGuideDialog.kt) | **Guía del Asistente Telefónico**: Explica de forma sencilla cómo Fifo avisa las llamadas y cómo contestar o colgar diciendo *"Fifo contesta"*. |
-| [`BackgroundMicGuideDialog.kt`](BackgroundMicGuideDialog.kt) | **Guía de Optimización de Batería**: Instrucciones paso a paso para permitir que Fifo escuche con la pantalla apagada sin que Android detenga la app. |
+| [`MicPermissionSettings.kt`](MicPermissionSettings.kt) | **Acceso Directo a Permisos**: Abre los ajustes de la app de Fifo, donde Android cambia el micrófono a «siempre». Reemplaza al diálogo `BackgroundMicGuideDialog`, borrado en la issue #36 por repetir el onboarding. |
 | [`FifoBottomNav.kt`](FifoBottomNav.kt) | **Barra de Navegación Accesible**: 4 pestañas con iconos grandes y etiquetas claras: Inicio, Perfil, Amigos y Actividades. |
 
 ---
