@@ -154,7 +154,21 @@ data class DeepContextResult(
     /** Resumen sintetizado del contexto profundo recuperado */
     val synthesizedContext: String,
     /** Cuántas conversaciones completas se analizaron en el servidor */
-    val conversationsSearched: Int = 0
+    val conversationsSearched: Int = 0,
+    /**
+     * Veredicto de la recuperación. El backend emite `synthesized`, `fallback` o
+     * `no_evidence`; vacío significa que nadie lo clasificó (índice local o backend
+     * anterior al contrato de #22) y el skill lo deriva sin inventar un hallazgo.
+     */
+    val contextStatus: String = "",
+    /** Quién redactó [synthesizedContext]: `model` o `deterministic`. */
+    val synthesisEngine: String = "",
+    /** Conexiones que el grafo encontró entre las entidades recuperadas. */
+    val correlations: List<String> = emptyList(),
+    /** Lo que el grafo buscó y no sabe: el modelo debe decirlo, no rellenarlo. */
+    val informationGaps: List<String> = emptyList(),
+    /** El servidor recortó evidencia por presupuesto: hay más de lo que se ve. */
+    val truncated: Boolean = false
 )
 
 /**

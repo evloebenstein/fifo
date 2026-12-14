@@ -377,7 +377,12 @@ REGLAS:
                             "contextual_notes", "contextual_recommendations",
                             // Memoria profunda (recall_past_context)
                             "context_status", "query", "synthesized_context", "excerpts",
-                            "found_entities", "conversations_searched"
+                            "found_entities", "conversations_searched",
+                            // Veredicto del contrato #22: sin estas claves el
+                            // respaldo filtra el estado honesto y el modelo ve
+                            // solo material sin origen.
+                            "synthesis_engine", "correlations", "information_gaps",
+                            "truncated"
                         )
                     }
                     val toolPayload = mapOf(
