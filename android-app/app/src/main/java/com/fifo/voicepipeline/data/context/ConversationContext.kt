@@ -5,6 +5,8 @@ import com.fifo.voicepipeline.data.model.DeepContextResult
 import com.fifo.voicepipeline.data.model.UserProfileData
 import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
+import com.fifo.voicepipeline.data.session.InteractionLedger
+import com.fifo.voicepipeline.data.session.InteractionOrigin
 import com.fifo.voicepipeline.pipeline.session.ConversationContextProvider
 import java.util.Calendar
 import java.util.Locale
@@ -14,14 +16,15 @@ import java.util.Locale
  *
  * Compone en una sola ventana:
  * 1. hora/fecha real;
- * 2. ubicación GPS o domicilio estimado;
- * 3. contexto de la ruta activa;
- * 4. memoria episódica compacta (perfil, gustos, contactos, recordatorios, última charla);
- * 5. enriquecimiento del perfil ya sincronizado (bioAi, interestTags, rutinas y
+ * 2. interacciones recientes con su intervalo ya restado (fast-path incluido);
+ * 3. ubicación GPS o domicilio estimado;
+ * 4. contexto de la ruta activa;
+ * 5. memoria episódica compacta (perfil, gustos, contactos, recordatorios, última charla);
+ * 6. enriquecimiento del perfil ya sincronizado (bioAi, interestTags, rutinas y
  *    memoria contextual de contactos) como bloque propio y con presupuesto duro;
- * 6. la política de recuperación de memoria como guía del prompt.
+ * 7. la política de recuperación de memoria como guía del prompt.
  *
- * El bloque 5 existe porque ese material el backend ya lo calcula y lo guarda, pero
+ * El bloque 6 existe porque ese material el backend ya lo calcula y lo guarda, pero
  * **no** entra en la ventana compacta de `<80 tokens`: mezclarlo ahí rompería el
  * presupuesto de la capa 1. Por eso se compone aparte, se recorta con
  * [ENRICHMENT_MAX_WORDS] y nunca se inventa: un campo vacío omite su línea.
@@ -38,11 +41,21 @@ class ConversationContext(
     private val deepContext: DeepContextPort,
     private val location: () -> CurrentLocationInfo? = { null },
     private val navigation: () -> String = { "" },
-    private val clock: () -> Calendar = { Calendar.getInstance() }
+    private val clock: () -> Calendar = { Calendar.getInstance() },
+    /**
+     * Ristra de interacciones recientes (#46 unidad 3a). Es opcional porque el
+     * contexto también se construye en pruebas y en el camino legacy sin registro.
+     */
+    private val interactions: InteractionLedger? = null
 ) : ConversationContextProvider {
 
     override fun buildContextWindow(): String = buildString {
         append(buildTemporalContext()).append("\n")
+
+        val interactionBlock = buildInteractionBlock()
+        if (interactionBlock.isNotBlank()) {
+            append(interactionBlock).append("\n")
+        }
 
         val current = identity.userProfile.value
         val gps = location()
@@ -173,6 +186,51 @@ class ConversationContext(
         return (listOf(ENRICHMENT_HEADER) + kept).joinToString("\n")
     }
 
+    /**
+     * Bloque de interacciones recientes (#46 unidad 3a).
+     *
+     * Al prompt llegan dos mensajes de historial (`GroqDialogClient.takeLast(2)`),
+     * así que sin este bloque no hay secuencia que razonar: tres «¿qué hora es?»
+     * seguidos se ven como uno solo, y un «prender» repetido es ruido. Los
+     * intervalos y el conteo llegan restados desde la ledger —el modelo no mide
+     * tiempo ni cuenta— y las etiquetas son payload del system prompt, texto que
+     * el modelo lee, nunca una frase para locutar.
+     *
+     * No hay umbrales de comportamiento aquí: se informa la ráfaga y el modelo
+     * decide si le dice algo a la persona o no.
+     */
+    private fun buildInteractionBlock(): String {
+        val ledger = interactions ?: return ""
+        val facts = ledger.recentWithAges()
+        if (facts.isEmpty()) return ""
+
+        val lines = ArrayList<String>(2)
+        val kept = ArrayList<String>(INTERACTION_MAX_ITEMS)
+        var used = wordCount(INTERACTION_HEADER)
+        for (fact in facts.asReversed()) {
+            val line = "hace ${fact.secondsAgo} s '${fact.what}' [${originLabel(fact.origin)}]"
+            val cost = wordCount(line) + SEPARATOR_WORDS
+            if (used + cost > INTERACTION_MAX_WORDS) break
+            used += cost
+            kept += line
+            if (kept.size == INTERACTION_MAX_ITEMS) break
+        }
+        if (kept.isNotEmpty()) {
+            lines += "$INTERACTION_HEADER ${kept.joinToString("; ")}"
+        }
+
+        ledger.repeatRun()?.let { run ->
+            lines += "$REPEAT_HEADER '${run.what}' ${run.times} veces en ${run.spanSeconds} s."
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun originLabel(origin: InteractionOrigin): String = when (origin) {
+        InteractionOrigin.FAST_PATH -> "rapido"
+        InteractionOrigin.MODEL_TOOL -> "herramienta"
+        InteractionOrigin.MODEL_TURN -> "modelo"
+    }
+
     private fun buildTemporalContext(): String {
         val now = clock()
         val hour = now.get(Calendar.HOUR_OF_DAY)
@@ -203,6 +261,15 @@ class ConversationContext(
     }
 
     private companion object {
+        /** Presupuesto del bloque de interacciones: cota propia, no pide prestado al de 60 (#21). */
+        const val INTERACTION_HEADER = "INTERACCIONES RECIENTES:"
+        const val REPEAT_HEADER = "PEDIDO REPETIDO:"
+        const val INTERACTION_MAX_WORDS = 30
+        const val INTERACTION_MAX_ITEMS = 5
+
+        /** Palabras que gasta el `"; "` entre líneas de una misma lista. */
+        const val SEPARATOR_WORDS = 1
+
         /** Presupuesto duro del bloque de enriquecimiento (#21): costo extra por turno. */
         const val ENRICHMENT_MAX_WORDS = 60
         const val ENRICHMENT_HEADER = "PERFIL ENRIQUECIDO:"

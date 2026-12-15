@@ -476,6 +476,62 @@ class NoFabricatedContentContractTest {
      * Localiza el fuente subiendo desde el directorio de trabajo de Gradle hasta
      * encontrar `src/main/java/...` (funciona con `app/` y con `android-app/`).
      */
+    /**
+     * El registro de interacciones es lo que vuelve visible el fast-path para el
+     * modelo (#46 unidad 3a). Estas guardas sostienen tres invariantes baratas de
+     * romper y caras de recuperar: que las dos vías escriban por el mismo cuello,
+     * que el registro no vuelva a decidir con palabras y que su reloj sea monótono.
+     */
+    @Test
+    fun `Las acciones del fast-path entran al registro por el cuello unico`() {
+        val registry = codeLines("skills/FifoSkillRegistry.kt")
+        assertTrue(
+            "`executeSkill` dejó de escribir en el registro y el modelo volvería a no ver la acción " +
+                "que él mismo no pidió (issue #46).",
+            registry.any { it.contains("interactions.recordAction(name, origin, args)") },
+        )
+        assertTrue(
+            "`tryExecuteVoiceIntent` ya no declara `FAST_PATH`: una ráfaga resuelta por el router " +
+                "quedaría indistinguible de una herramienta invocada por el modelo.",
+            registry.any { it.contains("InteractionOrigin.FAST_PATH") },
+        )
+        val router = codeLines("skills/VoiceIntentRouter.kt")
+        assertTrue(
+            "`VoiceIntentRouter` volvió a escribir su propio rastro. El cuello único es `executeSkill` " +
+                "precisamente para que las dos vías dejen la misma señal.",
+            router.none { it.contains("recordAction") },
+        )
+    }
+
+    @Test
+    fun `El registro de interacciones no clasifica comportamiento leyendo palabras`() {
+        val lexical = codeLines("data/session/InteractionLedger.kt").filter {
+            it.contains(".contains(") || it.contains("Regex(") ||
+                it.contains(".startsWith(\"") || it.contains(".endsWith(\"")
+        }
+        assertTrue(
+            "El registro empezó a interpretar el texto en vez de listarlo: $lexical. Aquí entran " +
+                "hechos con su intervalo; si alguien está repitiendo o pidiendo a medias lo decide " +
+                "el modelo con la ristra delante (issue #46).",
+            lexical.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `El reloj del registro es monotonico`() {
+        val graph = codeLines("data/AppGraph.kt")
+        val construction = graph.firstOrNull { it.contains("InteractionLedger(clock =") }
+        assertTrue(
+            "`AppGraph` dejó de construir el registro con su reloj: $construction. Con un reloj de " +
+                "pared, un ajuste de hora o de zona inventa una ráfaga o borra una pausa.",
+            construction != null && construction.contains("elapsedRealtime"),
+        )
+        assertTrue(
+            "Alguien cambió el reloj del registro a `currentTimeMillis`.",
+            graph.none { it.contains("InteractionLedger") && it.contains("currentTimeMillis") },
+        )
+    }
+
     private fun readSource(relative: String): String {
         val tail = "src/main/java/com/fifo/voicepipeline/$relative"
         val override: String? = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")

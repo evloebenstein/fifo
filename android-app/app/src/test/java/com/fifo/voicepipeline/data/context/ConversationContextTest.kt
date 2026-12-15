@@ -10,6 +10,8 @@ import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.InMemoryMemoryStorageAdapter
 import com.fifo.voicepipeline.data.modules.InMemoryUserStorageAdapter
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
+import com.fifo.voicepipeline.data.session.InteractionLedger
+import com.fifo.voicepipeline.data.session.InteractionOrigin
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,7 +78,8 @@ class ConversationContextTest {
 
     private fun build(
         gps: CurrentLocationInfo? = null,
-        navigation: String = ""
+        navigation: String = "",
+        interactions: InteractionLedger? = null
     ) = ConversationContext(
         identity = identity,
         memory = memory,
@@ -87,7 +90,8 @@ class ConversationContextTest {
             Calendar.getInstance().apply {
                 set(2026, Calendar.OCTOBER, 30, 9, 5)
             }
-        }
+        },
+        interactions = interactions
     )
 
     @Test
@@ -349,6 +353,84 @@ class ConversationContextTest {
         assertTrue("Orden inesperado: $order", order.all { it >= 0 } && order == order.sorted())
     }
 
+    private fun interactionBlock(window: String): String = window.lines()
+        .filter {
+            it.startsWith("INTERACCIONES RECIENTES:") || it.startsWith("PEDIDO REPETIDO:")
+        }
+        .joinToString("\n")
+
+    @Test
+    fun `la ventana omite el bloque cuando no hay registro`() {
+        assertFalse(build().buildContextWindow().contains("INTERACCIONES RECIENTES"))
+
+        val vacio = InteractionLedger(clock = { 0L })
+        assertFalse(
+            "un registro sin entradas no debe gastar prompt",
+            build(interactions = vacio).buildContextWindow().contains("INTERACCIONES RECIENTES")
+        )
+    }
+
+    @Test
+    fun `la ventana lista cada interaccion con su antiguedad y su origen`() {
+        var now = 0L
+        val ledger = InteractionLedger(clock = { now })
+        ledger.recordAction("get_current_time", InteractionOrigin.FAST_PATH)
+        now = 2_000
+        ledger.recordUtterance("cuanto falta")
+        now = 4_000
+        ledger.recordAction("get_current_time", InteractionOrigin.MODEL_TOOL)
+        now = 5_000
+
+        val block = interactionBlock(build(interactions = ledger).buildContextWindow())
+
+        assertTrue(block, block.contains("hace 5 s 'get_current_time' [rapido]"))
+        assertTrue(block, block.contains("hace 3 s 'cuanto falta' [modelo]"))
+        assertTrue(block, block.contains("hace 1 s 'get_current_time' [herramienta]"))
+        // Lo más reciente entra primero: si el presupuesto no alcanza, se cae lo viejo.
+        assertTrue(
+            block,
+            block.indexOf("[herramienta]") < block.indexOf("[modelo]") &&
+                block.indexOf("[modelo]") < block.indexOf("[rapido]")
+        )
+    }
+
+    @Test
+    fun `la ventana avisa el pedido repetido con su conteo y su intervalo`() {
+        var now = 0L
+        val ledger = InteractionLedger(clock = { now })
+        repeat(3) {
+            ledger.recordUtterance("que hora es", InteractionOrigin.FAST_PATH)
+            now += 3_000
+        }
+
+        val block = interactionBlock(build(interactions = ledger).buildContextWindow())
+
+        assertTrue(block, block.contains("PEDIDO REPETIDO: 'que hora es' 3 veces en 6 s."))
+    }
+
+    @Test
+    fun `el bloque de interacciones respeta su presupuesto y cae por el mas viejo`() {
+        var now = 0L
+        val ledger = InteractionLedger(clock = { now })
+        repeat(8) { i ->
+            ledger.recordAction("skill_$i", InteractionOrigin.FAST_PATH)
+            now += 1_000
+        }
+
+        val window = build(interactions = ledger).buildContextWindow()
+        val block = interactionBlock(window)
+        val listLine = block.lines().first { it.startsWith("INTERACCIONES RECIENTES:") }
+
+        assertTrue(listLine, words(listLine) <= 30)
+        assertEquals(
+            "el presupuesto corta la lista, no la silencia",
+            4,
+            Regex("hace \\d+ s '").findAll(listLine).count()
+        )
+        assertTrue(listLine, listLine.contains("skill_7"))
+        assertFalse(listLine, listLine.contains("skill_0"))
+    }
+
     @Test
     fun `searchDeep prefers the backend response`() = runTest {
         deep.respondWith(
@@ -399,5 +481,22 @@ class ConversationContextTest {
         val result = build().searchDeep("astronomía telescopio")
 
         assertTrue(result.relevantExcerpts.isEmpty())
+    }
+
+    @Test
+    fun `el bloque completo cabe en su cota de peor caso`() {
+        var now = 0L
+        val ledger = InteractionLedger(clock = { now })
+        // Peor caso: la misma etiqueta larga repetida, lista al presupuesto y rafaga activa.
+        val longText = "no se donde deje la receta de los ravioles que hice el martes con tomas"
+        repeat(8) {
+            ledger.recordUtterance(longText, InteractionOrigin.FAST_PATH)
+            now += 1_000
+        }
+
+        val block = interactionBlock(build(interactions = ledger).buildContextWindow())
+        val measured = words(block)
+
+        assertTrue("bloque de peor caso medido en $measured palabras: $block", measured <= 46)
     }
 }

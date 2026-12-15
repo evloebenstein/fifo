@@ -2,6 +2,7 @@ package com.fifo.voicepipeline.pipeline.session
 
 import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.data.memory.JournalEntry
+import com.fifo.voicepipeline.data.session.InteractionLedger
 import com.fifo.voicepipeline.pipeline.PipelineState
 import com.fifo.voicepipeline.skills.FifoSkillRegistry
 import com.fifo.voicepipeline.telephony.CallSnapshot
@@ -54,6 +55,12 @@ class VoiceSession(
     private val onCallAction: ((CallAction) -> Boolean)? = null,
     initialMicMuted: Boolean = false,
     private val memory: SessionMemory? = null,
+    /**
+     * Ristra de interacciones del grafo (#46 unidad 3a). Se anota el turno aunque
+     * no haya herramienta: si el modelo respondió con el reloj del prompt,
+     * `executeSkill` nunca corrió y sin esta línea la ráfaga es invisible.
+     */
+    private val interactions: InteractionLedger? = null,
     private val wakeWordDetector: WakeWordDetector = NoopWakeWordDetector,
     private val speakerIdentityProvider: SpeakerIdentityProvider = NoopSpeakerIdentityProvider,
     private val nowProvider: () -> Long = System::currentTimeMillis
@@ -466,6 +473,7 @@ class VoiceSession(
                 assistantText = response,
                 needsRepair = turn is DialogTurn.Unavailable
             )
+            interactions?.recordUtterance(text)
 
             // Si era una orden de descanso/dormir, habla la despedida empática del LLM y luego va a dormir
             if (isSleepCommand) {

@@ -5,6 +5,7 @@ import android.location.LocationManager
 import android.util.Log
 import com.fifo.voicepipeline.data.AppGraph
 import com.fifo.voicepipeline.data.context.ConversationContext
+import com.fifo.voicepipeline.data.session.InteractionOrigin
 import com.fifo.voicepipeline.location.AndroidLocationAdapter
 import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.LocationAdapter
@@ -158,8 +159,17 @@ class FifoSkillRegistry(
 
     /**
      * Ejecuta una herramienta por nombre con los argumentos recibidos.
+     *
+     * Es el cuello único por el que pasan las dos vías: el router léxico (por
+     * acá con [InteractionOrigin.FAST_PATH]) y el `tool call` del modelo. Registrar
+     * aquí, y no en el router, es lo que hace que una acción mecánica sea visible
+     * para el agente en los turnos siguientes (#46 unidad 3a).
      */
-    suspend fun executeSkill(name: String, args: Map<String, Any?>): SkillResult {
+    suspend fun executeSkill(
+        name: String,
+        args: Map<String, Any?>,
+        origin: InteractionOrigin = InteractionOrigin.MODEL_TOOL
+    ): SkillResult {
         if (name == "search_nearby_places") {
             val q = (args["query_hint"] as? String) ?: (args["place_type"] as? String) ?: ""
             if (q.isNotBlank()) lastQueriedPlace = q
@@ -168,7 +178,7 @@ class FifoSkillRegistry(
             if (d.isNotBlank()) lastQueriedPlace = d
         }
         val skill = skills[name]
-        return if (skill != null) {
+        val result = if (skill != null) {
             try {
                 skill.execute(args)
             } catch (e: Exception) {
@@ -185,6 +195,8 @@ class FifoSkillRegistry(
                 spokenFeedback = "No encontré cómo realizar esa acción específica."
             )
         }
+        graph.interactions.recordAction(name, origin, args)
+        return result
     }
 
     /**
@@ -194,7 +206,7 @@ class FifoSkillRegistry(
      */
     suspend fun tryExecuteVoiceIntent(transcript: String): SkillResult? {
         return intentRouter.routeFastIntent(transcript) { skillName, args ->
-            executeSkill(skillName, args)
+            executeSkill(skillName, args, InteractionOrigin.FAST_PATH)
         }
     }
 }
