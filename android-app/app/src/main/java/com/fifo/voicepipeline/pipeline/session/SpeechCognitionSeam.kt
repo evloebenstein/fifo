@@ -1,5 +1,6 @@
 package com.fifo.voicepipeline.pipeline.session
 
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.skills.FifoSkillRegistry
 import com.fifo.voicepipeline.skills.SkillResult
 
@@ -49,7 +50,7 @@ interface SpeechCognitionAdapter {
         userQuery: String,
         skillRegistry: FifoSkillRegistry? = null,
         speaker: SpeakerIdentity? = null
-    ): String
+    ): DialogTurn
 
     suspend fun generateNaturalResumption(interruptedSentence: String): String
 
@@ -63,7 +64,7 @@ interface SpeechCognitionAdapter {
         previousUserText: String,
         previousAssistantText: String,
         speaker: SpeakerIdentity? = null
-    ): String {
+    ): DialogTurn {
         val prompt = buildString {
             append("El usuario está corrigiendo un turno anterior de la conversación.\n")
             append("Usuario antes: ").append(previousUserText).append("\n")
@@ -95,7 +96,7 @@ class GroqSpeechCognitionAdapter(
         userQuery: String,
         skillRegistry: FifoSkillRegistry?,
         speaker: SpeakerIdentity?
-    ): String {
+    ): DialogTurn {
         return delegate.generateDialogTurn(userQuery, skillRegistry, speaker)
     }
 
@@ -108,7 +109,7 @@ class GroqSpeechCognitionAdapter(
         previousUserText: String,
         previousAssistantText: String,
         speaker: SpeakerIdentity?
-    ): String {
+    ): DialogTurn {
         return delegate.generateRepairTurn(correctionText, previousUserText, previousAssistantText, speaker)
     }
 }
@@ -123,6 +124,7 @@ class InMemorySpeechCognitionAdapter : SpeechCognitionAdapter {
     var responseToReturn: String = "Hola, estoy muy bien, gracias por preguntar."
     var resumptionToReturn: String = "Como te estaba diciendo, podemos continuar."
     var repairResponseToReturn: String = "Tienes razón, me equivoqué. Gracias por corregirme."
+    var failureToReturn: DialogTurn.Unavailable? = null
 
     // Simulación de invocación de herramientas (Skills) en tests
     var simulatedToolToInvoke: String? = null
@@ -149,9 +151,11 @@ class InMemorySpeechCognitionAdapter : SpeechCognitionAdapter {
         userQuery: String,
         skillRegistry: FifoSkillRegistry?,
         speaker: SpeakerIdentity?
-    ): String {
+    ): DialogTurn {
         receivedQueries.add(userQuery)
         receivedSpeakers.add(speaker)
+
+        failureToReturn?.let { return it }
 
         // Si se configuró una herramienta a simular, la ejecutamos en el registry
         val toolName = simulatedToolToInvoke
@@ -159,15 +163,15 @@ class InMemorySpeechCognitionAdapter : SpeechCognitionAdapter {
             val result = skillRegistry.executeSkill(toolName, simulatedToolArguments)
             lastExecutedSkillResult = result
             if (result.spokenFeedback.isNotBlank()) {
-                return result.spokenFeedback
+                return DialogTurn.Spoken(result.spokenFeedback)
             }
         }
 
         if (simulatedToolSpokenFeedback != null) {
-            return simulatedToolSpokenFeedback!!
+            return DialogTurn.Spoken(simulatedToolSpokenFeedback!!)
         }
 
-        return responseToReturn
+        return DialogTurn.Spoken(responseToReturn)
     }
 
     override suspend fun generateNaturalResumption(interruptedSentence: String): String {
@@ -180,8 +184,8 @@ class InMemorySpeechCognitionAdapter : SpeechCognitionAdapter {
         previousUserText: String,
         previousAssistantText: String,
         speaker: SpeakerIdentity?
-    ): String {
+    ): DialogTurn {
         repairRequests.add(Triple(correctionText, previousUserText, previousAssistantText))
-        return repairResponseToReturn
+        return DialogTurn.Spoken(repairResponseToReturn)
     }
 }

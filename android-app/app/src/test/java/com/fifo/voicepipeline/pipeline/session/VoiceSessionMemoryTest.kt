@@ -4,6 +4,7 @@ import com.fifo.voicepipeline.audio.VadProcessor
 import com.fifo.voicepipeline.data.memory.InMemoryConversationJournal
 import com.fifo.voicepipeline.data.memory.InMemorySessionMemoryConsolidator
 import com.fifo.voicepipeline.data.memory.JournalStatus
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.pipeline.PipelineState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -90,13 +91,32 @@ class VoiceSessionMemoryTest {
 
     @Test
     fun testAgentErrorTurnIsMarkedForRepair() = runTest(testDispatcher) {
+        cognition.failureToReturn = DialogTurn.Unavailable(DialogTurn.Reason.NETWORK)
+        val outbound = RecordingOutboundAdapter()
+        val (session, _) = newSession(outbound)
+
+        session.processUserUtterance("Fifo, ¿qué hora es?")
+        testDispatcher.scheduler.runCurrent()
+
+        val entry = journal.all().single()
+        assertTrue(entry.needsRepair)
+        assertEquals(entry.assistantText, DialogTurn.Unavailable(DialogTurn.Reason.NETWORK).fallbackSpeech())
+        assertEquals(1, outbound.spoken.size)
+    }
+
+    @Test
+    fun testAnUnavailableTurnThatLooksLikeAnErrorIsNotGuessedFromWords() = runTest(testDispatcher) {
         cognition.responseToReturn = "Disculpe, no pude procesar la solicitud."
         val (session, _) = newSession()
 
         session.processUserUtterance("Fifo, ¿qué hora es?")
         testDispatcher.scheduler.runCurrent()
 
-        assertTrue(journal.all().single().needsRepair)
+        val entry = journal.all().single()
+        assertFalse(
+            "El turno volvió como texto y aun así quedó marcado para reparación: alguien volvió a adivinar el fallo por palabras.",
+            entry.needsRepair
+        )
     }
 
     @Test

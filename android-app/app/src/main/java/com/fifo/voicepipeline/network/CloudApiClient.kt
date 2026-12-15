@@ -1,5 +1,6 @@
 package com.fifo.voicepipeline.network
 
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.data.memory.SessionMemoryConsolidation
 import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
@@ -100,13 +101,13 @@ class CloudApiClient(
         userQuery: String,
         skillRegistry: FifoSkillRegistry?,
         speaker: SpeakerIdentity?
-    ): String = dialog.chat(userQuery, skillRegistry, speaker)
+    ): DialogTurn = dialog.chat(userQuery, skillRegistry, speaker)
 
     suspend fun chat(
         userText: String,
         skillRegistry: FifoSkillRegistry? = null,
         speaker: SpeakerIdentity? = null
-    ): String = dialog.chat(userText, skillRegistry, speaker)
+    ): DialogTurn = dialog.chat(userText, skillRegistry, speaker)
 
     fun hasRecentConversation(): Boolean = dialog.hasRecentConversation()
 
