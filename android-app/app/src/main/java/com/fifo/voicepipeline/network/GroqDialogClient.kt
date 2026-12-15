@@ -1,6 +1,7 @@
 package com.fifo.voicepipeline.network
 
 import android.util.Log
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.data.model.UserProfileData
 import com.fifo.voicepipeline.data.modules.EpisodicMemoryModule
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
@@ -21,6 +22,7 @@ import okhttp3.sse.EventSources
 import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.NavigationNotice
 import com.fifo.voicepipeline.location.NavigationNoticeKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -104,26 +106,26 @@ REGLAS:
         userText: String,
         skillRegistry: FifoSkillRegistry? = null,
         speaker: SpeakerIdentity? = null
-    ): String {
+    ): DialogTurn {
         conversationHistory.add(mapOf("role" to "user", "content" to userText))
         while (conversationHistory.size > 8) {
             conversationHistory.removeAt(0)
         }
 
-        val response = if (apiKeyProvider().isNotBlank()) {
+        val turn = if (apiKeyProvider().isNotBlank()) {
             chatWithGroq(userText, skillRegistry, speaker)
         } else {
-            "Disculpe, la API de Groq no se encuentra configurada en este momento. Por favor ingrese su clave de Groq para poder conversar."
+            DialogTurn.Unavailable(DialogTurn.Reason.NO_API_KEY)
         }
 
-        // Si la llamada falló con un error técnico del servidor, no dejar el turno huérfano para evitar acumulación y 429
-        if (response.startsWith("Disculpe,") || response.startsWith("Disculpa,")) {
+        // Un turno fallido no deja su turno de usuario huérfano: acumularlos dispara el 429.
+        if (turn is DialogTurn.Unavailable) {
             if (conversationHistory.isNotEmpty() && conversationHistory.last()["role"] == "user") {
                 conversationHistory.removeAt(conversationHistory.size - 1)
             }
         }
 
-        return response
+        return turn
     }
 
     fun hasRecentConversation(): Boolean = conversationHistory.isNotEmpty()
@@ -172,13 +174,14 @@ REGLAS:
             append("Si hay un encargo pendiente y encaja naturalmente, menciónalo una sola vez.")
         }
 
-        val response = withTimeoutOrNull(NAVIGATION_NARRATION_TIMEOUT_MS) {
+        val turn = withTimeoutOrNull(NAVIGATION_NARRATION_TIMEOUT_MS) {
             chatWithGroq(prompt, skillRegistry = null)
         } ?: return null
 
-        val cleaned = response.trim()
-        if (cleaned.isBlank() || cleaned.startsWith("Disculp")) return null
-        return cleaned
+        return when (turn) {
+            is DialogTurn.Spoken -> turn.text.trim().takeIf { it.isNotBlank() }
+            is DialogTurn.Unavailable -> null
+        }
     }
 
     /**
@@ -195,7 +198,7 @@ REGLAS:
     suspend fun proposeProactiveIdeas(cappedContext: String): String? {
         if (apiKeyProvider().isBlank()) return null
 
-        val response = withTimeoutOrNull(IDEATION_TIMEOUT_MS) {
+        val turn = withTimeoutOrNull(IDEATION_TIMEOUT_MS) {
             chatWithGroq(
                 "CONTEXTO DE HOY:\n$cappedContext\n\nProponé las ideas ahora, solo con el arreglo JSON.",
                 skillRegistry = null,
@@ -203,9 +206,10 @@ REGLAS:
             )
         } ?: return null
 
-        val cleaned = response.trim()
-        if (cleaned.isBlank() || cleaned.startsWith("Disculp")) return null
-        return cleaned
+        return when (turn) {
+            is DialogTurn.Spoken -> turn.text.trim().takeIf { it.isNotBlank() }
+            is DialogTurn.Unavailable -> null
+        }
     }
 
     fun recordTurn(userText: String, assistantText: String) {
@@ -232,7 +236,7 @@ REGLAS:
         modelToUse: String = PRIMARY_MODEL,
         retryCount: Int = 0,
         systemPromptOverride: String? = null
-    ): String {
+    ): DialogTurn {
         val apiKey = apiKeyProvider()
         // El override existe para la ideación: un trabajo de fondo no debe
         // heredar el historial ni el prompt del turno conversacional en curso.
@@ -291,15 +295,15 @@ REGLAS:
                 }
 
                 if (response.code == 429) {
-                    return "Disculpe, el servicio está procesando muchas consultas en este instante. Por favor pregúnteme nuevamente en unos segundos."
+                    return DialogTurn.Unavailable(DialogTurn.Reason.RATE_LIMITED)
                 }
-                return "Disculpe, hubo un inconveniente de conexión con el motor de voz (error ${response.code})."
+                return DialogTurn.Unavailable(DialogTurn.Reason.SERVICE_ERROR)
             }
 
             val json = JsonParser.parseString(body).asJsonObject
             val choices = json.getAsJsonArray("choices")
             if (choices == null || choices.size() == 0) {
-                return "Disculpa, no recibí respuesta del servidor."
+                return DialogTurn.Unavailable(DialogTurn.Reason.EMPTY_RESPONSE)
             }
 
             val messageObj = choices[0].asJsonObject.getAsJsonObject("message")
@@ -503,7 +507,7 @@ REGLAS:
                                 if (text.isNotBlank()) {
                                     val reply = com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(text)
                                     conversationHistory.add(mapOf("role" to "assistant", "content" to reply))
-                                    return reply
+                                    return DialogTurn.Spoken(reply)
                                 }
                             }
                         } else {
@@ -511,7 +515,7 @@ REGLAS:
                             if (finalContent.isNotBlank()) {
                                 val reply = com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(finalContent)
                                 conversationHistory.add(mapOf("role" to "assistant", "content" to reply))
-                                return reply
+                                return DialogTurn.Spoken(reply)
                             }
                         }
                     }
@@ -522,18 +526,21 @@ REGLAS:
                 if (lastSpokenFallback.isNotBlank()) {
                     val reply = com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(lastSpokenFallback)
                     conversationHistory.add(mapOf("role" to "assistant", "content" to reply))
-                    return reply
+                    return DialogTurn.Spoken(reply)
                 }
             }
 
-            val reply = com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(
-                textReply.ifBlank { "Listo, he registrado los cambios." }
-            )
+            val reply = com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(textReply)
+            if (reply.isBlank()) {
+                return DialogTurn.Unavailable(DialogTurn.Reason.EMPTY_RESPONSE)
+            }
             conversationHistory.add(mapOf("role" to "assistant", "content" to reply))
-            reply
+            DialogTurn.Spoken(reply)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error llamando a Groq: ${e.message}", e)
-            "Disculpe, hubo un problema de conexión con la API de Groq. Por favor intente nuevamente en unos instantes."
+            DialogTurn.Unavailable(DialogTurn.Reason.NETWORK)
         }
     }
 

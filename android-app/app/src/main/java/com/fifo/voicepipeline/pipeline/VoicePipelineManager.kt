@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.fifo.voicepipeline.BuildConfig
 import com.fifo.voicepipeline.audio.*
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.location.NavigationNotice
 import com.fifo.voicepipeline.network.BleConnectionState
 import com.fifo.voicepipeline.network.BleVoiceClient
@@ -1771,10 +1772,14 @@ class VoicePipelineManager(
         _statusMessage.value = "Consultando a Groq..."
         updateEspDisplay(state = "PENSANDO", transcript = query)
 
-        val reply = withTimeoutOrNull(20000L) {
+        val turn = withTimeoutOrNull(20000L) {
             cloudClient.chat(query, skillRegistry)
-        } ?: "Disculpe, la respuesta tardó demasiado tiempo. Por favor consulte de nuevo."
+        } ?: DialogTurn.Unavailable(DialogTurn.Reason.TIMEOUT)
 
+        val reply = when (turn) {
+            is DialogTurn.Spoken -> turn.text
+            is DialogTurn.Unavailable -> turn.fallbackSpeech()
+        }
         val cleanReply = TextSanitizer.cleanForSpeech(reply)
         _aiResponse.value = cleanReply
         _statusMessage.value = "Respondiendo..."

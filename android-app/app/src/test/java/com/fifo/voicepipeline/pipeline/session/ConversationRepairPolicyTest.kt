@@ -62,12 +62,4 @@ class ConversationRepairPolicyTest {
         assertTrue(ConversationRepairPolicy.canSpeakCorrection(previous, 11_000L))
         assertFalse(ConversationRepairPolicy.canSpeakCorrection(previous, 11_001L))
     }
-
-    @Test
-    fun testAgentErrorsAreMarkedForRepair() {
-        assertTrue(ConversationRepairPolicy.isAgentError("Disculpe, no pude procesar la solicitud."))
-        assertTrue(ConversationRepairPolicy.isAgentError("La respuesta tardó demasiado tiempo."))
-        assertTrue(ConversationRepairPolicy.isAgentError("No tengo información de esta llamada."))
-        assertFalse(ConversationRepairPolicy.isAgentError("No hay recordatorios para hoy."))
-    }
 }

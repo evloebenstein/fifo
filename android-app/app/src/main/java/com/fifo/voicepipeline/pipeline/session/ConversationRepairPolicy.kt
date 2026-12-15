@@ -66,29 +66,6 @@ object ConversationRepairPolicy {
         return elapsed in 0..SPEAK_CORRECTION_WINDOW_MS
     }
 
-    /**
-     * Respuestas que representan un error operativo del agente, no una
-     * negativa legítima del dominio (p. ej. "no hay recordatorios").
-     */
-    fun isAgentError(assistantText: String): Boolean {
-        val text = normalize(assistantText)
-        if (text.isBlank()) return false
-        val errorStarts = listOf(
-            "disculpe",
-            "disculpa",
-            "no pude",
-            "no pude entender",
-            "no se encuentra configurada",
-            "no tengo informacion",
-            "la respuesta tardo demasiado"
-        )
-        if (errorStarts.any { text.startsWith(it) }) return true
-        return text.contains("error de conexion") ||
-            text.contains("error tecnico") ||
-            text.contains("no pude procesar") ||
-            text.contains("no pude completar")
-    }
-
     private fun normalize(text: String): String {
         return Normalizer.normalize(text.lowercase(Locale.ROOT).trim(), Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")

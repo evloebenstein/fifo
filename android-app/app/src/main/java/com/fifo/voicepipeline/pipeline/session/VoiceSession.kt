@@ -1,5 +1,6 @@
 package com.fifo.voicepipeline.pipeline.session
 
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.data.memory.JournalEntry
 import com.fifo.voicepipeline.pipeline.PipelineState
 import com.fifo.voicepipeline.skills.FifoSkillRegistry
@@ -452,14 +453,18 @@ class VoiceSession(
                 cleanedQuery
             }
 
-            val response = speechCognition.generateDialogTurn(queryForLlm, skillRegistry, speaker)
+            val turn = speechCognition.generateDialogTurn(queryForLlm, skillRegistry, speaker)
+            val response = when (turn) {
+                is DialogTurn.Spoken -> turn.text
+                is DialogTurn.Unavailable -> turn.fallbackSpeech()
+            }
 
-            // El turno se escribe en disco antes de que empiece la locución. Si
-            // la respuesta es un error operativo, queda marcada para reparación.
+            // El turno se escribe en disco antes de que empiece la locución. Un
+            // turno no disponible queda marcado para reparación por su tipo.
             recordTurnSafely(
                 userText = text,
                 assistantText = response,
-                needsRepair = ConversationRepairPolicy.isAgentError(response)
+                needsRepair = turn is DialogTurn.Unavailable
             )
 
             // Si era una orden de descanso/dormir, habla la despedida empática del LLM y luego va a dormir
@@ -501,7 +506,7 @@ class VoiceSession(
         }
         _statusMessage.value = "Corrigiendo..."
 
-        val repair = try {
+        val repairTurn = try {
             speechCognition.generateRepairTurn(
                 correctionText = cleanedQuery.ifBlank { rawText },
                 previousUserText = previousTurn.userText,
@@ -513,6 +518,7 @@ class VoiceSession(
         } catch (e: Exception) {
             null
         }
+        val repair = (repairTurn as? DialogTurn.Spoken)?.text
 
         if (repair.isNullOrBlank()) {
             _statusMessage.value = "No pude corregir eso ahora"
