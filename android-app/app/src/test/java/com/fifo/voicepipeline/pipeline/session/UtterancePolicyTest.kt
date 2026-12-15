@@ -291,4 +291,17 @@ class UtterancePolicyTest {
         assertEquals(WakeResolution.ACOUSTIC_ONLY, UtterancePolicy.resolveWake("cuelga", true))
         assertNull(UtterancePolicy.classifyCallAction("cuelga", isRinging = false))
     }
+
+    @Test
+    fun `el marcador de pregunta solo lee puntuacion y no sustituye a la otra clasificacion`() {
+        assertTrue(UtterancePolicy.isWrittenAsQuestion("¿apagaste la luz cuando saliste?"))
+        assertTrue(UtterancePolicy.isWrittenAsQuestion("qué hora es?"))
+        assertFalse(UtterancePolicy.isWrittenAsQuestion("enciende la linterna"))
+
+        // `isAskingQuestion` decide si Fifo preguntó al usuario, por eso toma «dime la hora»
+        // como pregunta. El router necesita lo contrario: que una orden siga siendo orden
+        // aunque empiece con una invitación. Son dos preguntas distintas sobre el mismo texto.
+        assertTrue(UtterancePolicy.isAskingQuestion("dime la hora"))
+        assertFalse(UtterancePolicy.isWrittenAsQuestion("dime la hora"))
+    }
 }

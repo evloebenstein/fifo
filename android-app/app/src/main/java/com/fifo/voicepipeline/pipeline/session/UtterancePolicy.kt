@@ -335,6 +335,19 @@ object UtterancePolicy {
     }
 
     /**
+     * Marca ortográfica de pregunta: el texto trae `?` o `¿`.
+     *
+     * No es lo mismo que [isAskingQuestion], que decide si **Fifo** formuló una
+     * pregunta al usuario y por eso mira invitaciones ("dime", "cuéntame"). Esta
+     * función solo lee puntuación: sirve para separar una orden ("enciende la luz")
+     * de una pregunta que menciona el mismo objeto ("¿apagaste la luz cuando te
+     * fuiste?"). No clasifica comportamiento ni redacta nada; es el único sitio
+     * donde se consulta ese marcador (ADR-0042).
+     */
+    fun isWrittenAsQuestion(text: String): Boolean =
+        text.contains('?') || text.contains('¿')
+
+    /**
      * Clasifica un comando determinista de control de llamada.
      *
      * Regla estricta (AGENTS.md): la invocación "Fifo" es obligatoria en todos
