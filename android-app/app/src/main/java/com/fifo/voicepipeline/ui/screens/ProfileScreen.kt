@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.fifo.voicepipeline.pipeline.session.VoiceIdentitySettings
 import com.fifo.voicepipeline.pipeline.session.VoiceProfile
@@ -231,14 +230,9 @@ fun ProfileScreen(
                 Column {
                     Text(
                         text = "Configuración fácil",
-                        fontSize = 22.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
-                    )
-                    Text(
-                        text = "Ajusta Fifo para que te sientas muy a gusto.",
-                        fontSize = 13.sp,
-                        color = FifoColors.LightTextSecondary
                     )
                 }
             }
@@ -260,14 +254,14 @@ fun ProfileScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isBleConnected) "Tu robot Fifo está conectado" else "Tu robot Fifo está en reposo",
-                            fontSize = 16.sp,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isBleConnected) "Listo para escucharte y conversar." else "Enciende tu robot y conéctalo para hablar.",
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -287,7 +281,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isBleConnected) "Robot Conectado" else "Conectar Robot",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -314,14 +308,14 @@ fun ProfileScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Asistente de configuración de Fifo",
-                            fontSize = 14.sp,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "Preguntas sobre cumpleaños, identidad y primeros gustos.",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             color = FifoColors.LightTextSecondary
                         )
                     }
@@ -339,7 +333,7 @@ fun ProfileScreen(
             // 2. Volumen y Sonido de Fifo
             Text(
                 text = "Sonido y Voz de Fifo",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -354,7 +348,7 @@ fun ProfileScreen(
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
                         text = "¿Qué tan fuerte quieres escuchar a Fifo?",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -382,7 +376,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = volOpt,
-                                        fontSize = 14.sp,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSel) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
@@ -397,7 +391,7 @@ fun ProfileScreen(
 
                     Text(
                         text = "Velocidad de habla de Fifo",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -425,7 +419,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = rateOpt,
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSel) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
@@ -441,7 +435,7 @@ fun ProfileScreen(
             // 3. Vista y Lectura Fácil
             Text(
                 text = "Pantalla y Lectura",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -456,7 +450,7 @@ fun ProfileScreen(
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
                         text = "Tamaño de las letras en pantalla",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -484,7 +478,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = sizeOpt,
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSel) FifoColors.NavyPrimary else FifoColors.LightTextPrimary
                                     )
@@ -502,7 +496,7 @@ fun ProfileScreen(
             // 3.4 Reconocimiento de voz (ADR-0048)
             Text(
                 text = "Reconocimiento de voz",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -529,15 +523,14 @@ fun ProfileScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Permitir que Fifo reconozca mi voz",
-                                fontSize = 14.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
                             Text(
                                 text = "Así puede tratarte por tu nombre y distinguir tu voz de la de un invitado.",
-                                fontSize = 12.sp,
-                                color = FifoColors.LightTextSecondary,
-                                lineHeight = 16.sp
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FifoColors.LightTextSecondary
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -555,9 +548,8 @@ fun ProfileScreen(
                     Text(
                         text = "Se guarda una huella matemática cifrada, nunca una grabación. " +
                             "Tu voz no autoriza llamadas, pagos ni datos privados: eso sigue pidiendo tu confirmación.",
-                        fontSize = 11.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 15.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.LightTextSecondary
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -575,7 +567,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Motor de voz pendiente",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFB45309)
                             )
@@ -584,9 +576,8 @@ fun ProfileScreen(
                         Text(
                             text = "Todavía no hay un modelo validado para este teléfono, así que no se " +
                                 "enrola ninguna voz ni se guarda audio. Cuando esté listo, aparecerá aquí.",
-                            fontSize = 12.sp,
-                            color = FifoColors.LightTextSecondary,
-                            lineHeight = 16.sp
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FifoColors.LightTextSecondary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
@@ -594,7 +585,7 @@ fun ProfileScreen(
                             enabled = false,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Enrolar mi voz (próximamente)", fontSize = 13.sp)
+                            Text("Enrolar mi voz (próximamente)", style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
@@ -602,7 +593,7 @@ fun ProfileScreen(
                         if (!isVoiceModelReady) Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = if (voiceProfiles.size == 1) "1 voz guardada" else "${voiceProfiles.size} voces guardadas",
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = FifoColors.LightTextPrimary
                         )
@@ -622,13 +613,13 @@ fun ProfileScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = profile.displayName,
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Medium,
                                         color = FifoColors.LightTextPrimary
                                     )
                                     Text(
                                         text = "${profile.sampleCount} muestras · huella cifrada",
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = FifoColors.LightTextSecondary
                                     )
                                 }
@@ -661,7 +652,7 @@ fun ProfileScreen(
                     if (voiceConsent && voiceProfiles.isEmpty() && isVoiceModelReady) {
                         Text(
                             text = "Aún no hay voces guardadas.",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             color = FifoColors.LightTextSecondary
                         )
                     }
@@ -670,7 +661,7 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "Listo: se borraron los datos de voz.",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF15803D)
                         )
                     }
@@ -689,12 +680,12 @@ fun ProfileScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Borrar todos mis datos de voz", fontSize = 13.sp)
+                        Text("Borrar todos mis datos de voz", style = MaterialTheme.typography.labelLarge)
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Borrar siempre está disponible, incluso si retiras el permiso.",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelMedium,
                         color = FifoColors.LightTextSecondary
                     )
                 }
@@ -705,7 +696,7 @@ fun ProfileScreen(
             // 3.4b Compañía espontánea (issue #23)
             Text(
                 text = "Compañía espontánea",
-                fontSize = 16.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = FifoColors.LightTextPrimary
             )
@@ -732,10 +723,9 @@ fun ProfileScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Que Fifo proponga temas por su cuenta",
-                                fontSize = 18.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = FifoColors.LightTextPrimary,
-                                lineHeight = 24.sp
+                                color = FifoColors.LightTextPrimary
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -752,9 +742,8 @@ fun ProfileScreen(
                     Text(
                         text = "Piensa una vez al día algo que puede venirte bien y te lo comenta " +
                             "al saludarte o al empezar una ruta. Si no tiene nada fresco, guarda silencio.",
-                        fontSize = 18.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 26.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FifoColors.LightTextSecondary
                     )
                 }
             }
@@ -788,7 +777,7 @@ fun ProfileScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Asistente en Llamadas y Videollamadas",
-                            fontSize = 15.sp,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.LightTextPrimary
                         )
@@ -798,9 +787,8 @@ fun ProfileScreen(
                                 "Activo · Fifo te escucha y cuelga en llamadas de celular, WhatsApp o WeChat."
                             else
                                 "Pendiente · Toca aquí para ver los pasos de activación en tu teléfono.",
-                            fontSize = 12.sp,
-                            color = if (isA11yActive) Color(0xFF15803D) else Color(0xFFB45309),
-                            lineHeight = 16.sp
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isA11yActive) Color(0xFF15803D) else Color(0xFFB45309)
                         )
                     }
                     Icon(
@@ -899,7 +887,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Ajustes avanzados para familiares / técnicos",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
@@ -915,14 +903,14 @@ fun ProfileScreen(
                         Column(modifier = Modifier.padding(top = 16.dp)) {
                             Text(
                                 text = "Cerebro de Inteligencia Artificial (Groq LPU)",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextPrimary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Motor gratuito y ultrarrápido (Qwen 27B) y transcripción Whisper.",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = FifoColors.LightTextSecondary
                             )
                             Spacer(modifier = Modifier.height(10.dp))
@@ -934,7 +922,7 @@ fun ProfileScreen(
                                     keySavedSuccess = false
                                     testResultText = null
                                 },
-                                placeholder = { Text("gsk_...", fontSize = 12.sp) },
+                                placeholder = { Text("gsk_...", style = MaterialTheme.typography.bodyMedium) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -944,7 +932,7 @@ fun ProfileScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = FifoColors.StatusListening, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Clave guardada con éxito", fontSize = 12.sp, color = FifoColors.StatusListening, fontWeight = FontWeight.Bold)
+                                    Text("Clave guardada con éxito", style = MaterialTheme.typography.labelLarge, color = FifoColors.StatusListening, fontWeight = FontWeight.Bold)
                                 }
                             }
 
@@ -952,7 +940,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = testResultText!!,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = if (testResultSuccess) FifoColors.StatusListening else Color(0xFFEF4444),
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -985,7 +973,7 @@ fun ProfileScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(if (isTestingKey) "Probando..." else "Probar Groq", fontSize = 12.sp)
+                                    Text(if (isTestingKey) "Probando..." else "Probar Groq", style = MaterialTheme.typography.labelLarge)
                                 }
 
                                 Button(
@@ -997,7 +985,7 @@ fun ProfileScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = FifoColors.NavyPrimary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Guardar", fontSize = 12.sp)
+                                    Text("Guardar", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -1022,7 +1010,7 @@ fun ProfileScreen(
                 ) {
                     Icon(Icons.Default.ExitToApp, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cerrar sesión", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
+                    Text("Cerrar sesión", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
                 }
             }
 
@@ -1043,7 +1031,7 @@ fun ProfileScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "@${username.removePrefix("@")}",
-                            fontSize = 22.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -1062,7 +1050,7 @@ fun ProfileScreen(
                     }
                     Text(
                         text = "Perfil oficial en Fifo Amigos",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.labelMedium,
                         color = FifoColors.LightTextSecondary
                     )
                 }
@@ -1128,7 +1116,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = name.take(1).uppercase(),
-                                        fontSize = 32.sp,
+                                        style = MaterialTheme.typography.displaySmall,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.NavyPrimary
                                     )
@@ -1158,13 +1146,13 @@ fun ProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "${userPosts.size}",
-                                    fontSize = 20.sp,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Publicaciones",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = FifoColors.LightTextSecondary
                                 )
                             }
@@ -1173,13 +1161,13 @@ fun ProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "$daysTogether",
-                                    fontSize = 20.sp,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Días juntos",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = FifoColors.LightTextSecondary
                                 )
                             }
@@ -1187,13 +1175,13 @@ fun ProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "${interests.size}",
-                                    fontSize = 20.sp,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Text(
                                     text = "Gustos",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = FifoColors.LightTextSecondary
                                 )
                             }
@@ -1205,14 +1193,14 @@ fun ProfileScreen(
                     // Nombre y datos demográficos estilo Instagram (Nombre real en negrita + @ID)
                     Text(
                         text = name,
-                        fontSize = 20.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "@${username.removePrefix("@")}",
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF0284C7)
                     )
@@ -1229,7 +1217,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = "$age años",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1242,7 +1230,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = gender,
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1255,7 +1243,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = location,
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FifoColors.LightTextSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1281,14 +1269,9 @@ fun ProfileScreen(
                             Column {
                                 Text(
                                     text = "Cumpleaños: $birthDate",
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = FifoColors.LightTextPrimary
-                                )
-                                Text(
-                                    text = "Fifo te saludará y recordará tus anécdotas en tu día especial",
-                                    fontSize = 11.sp,
-                                    color = FifoColors.LightTextSecondary
                                 )
                             }
                         }
@@ -1318,21 +1301,9 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Biografía creada por Fifo",
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.NavyPrimary
-                                    )
-                                }
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Actualizada por IA",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = FifoColors.NavyPrimary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
@@ -1341,19 +1312,10 @@ fun ProfileScreen(
 
                             Text(
                                 text = bioText,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = FifoColors.NavyPrimary.copy(alpha = 0.90f)
                             )
 
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Text(
-                                text = "Fifo aprende de cada charla y redacta tu biografía automáticamente.",
-                                fontSize = 11.sp,
-                                color = FifoColors.LightTextSecondary,
-                                lineHeight = 15.sp
-                            )
                         }
                     }
 
@@ -1362,7 +1324,7 @@ fun ProfileScreen(
                     // ── 3. TUS GUSTOS RECONOCIDOS POR FIFO ───
                     Text(
                         text = "Gustos que Fifo recuerda de ti",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -1384,7 +1346,7 @@ fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = gusto,
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = FifoColors.NavyPrimary
                                     )
@@ -1424,7 +1386,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Editar perfil",
-                                    fontSize = 14.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.LightTextPrimary
                                 )
@@ -1455,7 +1417,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Configurar app",
-                                    fontSize = 14.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
@@ -1495,7 +1457,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Mis publicaciones (${userPosts.size})",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (isPostsSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isPostsSel) FifoColors.NavyPrimary else FifoColors.LightTextSecondary
                                 )
@@ -1532,7 +1494,7 @@ fun ProfileScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Gustos en detalle (${tasteStories.size})",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (isTastesSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isTastesSel) FifoColors.NavyPrimary else FifoColors.LightTextSecondary
                                 )
@@ -1582,14 +1544,9 @@ fun ProfileScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Crear nueva publicación",
-                                        fontSize = 15.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.NavyPrimary
-                                    )
-                                    Text(
-                                        text = "Comparte un momento o anécdota con tus amigos.",
-                                        fontSize = 12.sp,
-                                        color = FifoColors.NavyPrimary.copy(alpha = 0.8f)
                                     )
                                 }
                             }
@@ -1615,7 +1572,7 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = "Aún no tienes publicaciones en tu perfil",
-                                        fontSize = 15.sp,
+                                        style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.LightTextPrimary,
                                         textAlign = TextAlign.Center
@@ -1623,7 +1580,7 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = "Toca el botón 'Crear nueva publicación' para compartir algo lindo con tus amigos.",
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = FifoColors.LightTextSecondary,
                                         textAlign = TextAlign.Center
                                     )
@@ -1656,7 +1613,7 @@ fun ProfileScreen(
                                                 ) {
                                                     Text(
                                                         text = post.author.take(1).uppercase(),
-                                                        fontSize = 16.sp,
+                                                        style = MaterialTheme.typography.titleSmall,
                                                         fontWeight = FontWeight.Bold,
                                                         color = FifoColors.NavyPrimary
                                                     )
@@ -1665,21 +1622,21 @@ fun ProfileScreen(
                                                 Column {
                                                     Text(
                                                         text = "${post.author}, ${post.age} años",
-                                                        fontSize = 14.sp,
+                                                        style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                                         Text(
                                                             text = post.category,
-                                                            fontSize = 11.sp,
+                                                            style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = FifoColors.BlueAccentDark
                                                         )
                                                         Text(
                                                             text = " · ${post.timeAgo}",
-                                                            fontSize = 11.sp,
-                                                            color = FifoColors.LightTextMuted
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = FifoColors.LightTextSecondary
                                                         )
                                                     }
                                                 }
@@ -1704,8 +1661,7 @@ fun ProfileScreen(
                                         // Contenido del post
                                         Text(
                                             text = post.content,
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp,
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = FifoColors.LightTextPrimary
                                         )
 
@@ -1741,7 +1697,7 @@ fun ProfileScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
                                                         text = "${post.likes}",
-                                                        fontSize = 13.sp,
+                                                        style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
@@ -1761,25 +1717,13 @@ fun ProfileScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
                                                         text = "${post.commentsCount}",
-                                                        fontSize = 13.sp,
+                                                        style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
                                                 }
                                             }
 
-                                            Surface(
-                                                color = Color(0xFFF1F5F9),
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Visible en Fifo Amigos",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = FifoColors.LightTextSecondary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1812,15 +1756,14 @@ fun ProfileScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Privacidad Protegida: Registro Positivo",
-                                        fontSize = 13.sp,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFF15803D)
                                     )
                                     Text(
                                         text = "Fifo solo registra tus pasatiempos, intereses y recuerdos positivos. Todo dato sensible de salud requiere tu consentimiento explícito y jamás se publican contenidos inapropiados.",
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF166534),
-                                        lineHeight = 15.sp
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF166534)
                                     )
                                 }
                             }
@@ -1846,14 +1789,14 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = "Sin gustos guardados",
-                                        fontSize = 15.sp,
+                                        style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = FifoColors.LightTextPrimary
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = "Habla con Fifo para que identifique tus pasatiempos favoritos y prepare tus historias.",
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = FifoColors.LightTextSecondary,
                                         textAlign = TextAlign.Center
                                     )
@@ -1904,13 +1847,13 @@ fun ProfileScreen(
                                                 Column {
                                                     Text(
                                                         text = story.title,
-                                                        fontSize = 16.sp,
+                                                        style = MaterialTheme.typography.titleSmall,
                                                         fontWeight = FontWeight.Bold,
                                                         color = FifoColors.LightTextPrimary
                                                     )
                                                     Text(
                                                         text = story.subtitle,
-                                                        fontSize = 12.sp,
+                                                        style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.Medium,
                                                         color = FifoColors.BlueAccentDark
                                                     )
@@ -1940,8 +1883,7 @@ fun ProfileScreen(
                                         // Redacción empática de Fifo sobre este gusto
                                         Text(
                                             text = story.description,
-                                            fontSize = 13.sp,
-                                            lineHeight = 19.sp,
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = FifoColors.LightTextSecondary
                                         )
 
@@ -1959,7 +1901,7 @@ fun ProfileScreen(
                                                 ) {
                                                     Text(
                                                         text = tag,
-                                                        fontSize = 11.sp,
+                                                        style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = FifoColors.NavyPrimary,
                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1984,8 +1926,8 @@ fun ProfileScreen(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = story.learnedFrom,
-                                                fontSize = 11.sp,
-                                                color = FifoColors.LightTextMuted
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = FifoColors.LightTextSecondary
                                             )
                                         }
                                     }
@@ -2063,7 +2005,7 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = "Editar Perfil",
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -2074,12 +2016,12 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("Nombre y Apellido real", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Nombre y Apellido real", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
-                        placeholder = { Text("Ej. María González", color = FifoColors.LightTextMuted) },
+                        placeholder = { Text("Ej. María González", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = FifoColors.LightTextMuted) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -2088,7 +2030,7 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("Tu @ID de usuario en Fifo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Tu @ID de usuario en Fifo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = editUsername,
@@ -2096,7 +2038,7 @@ fun ProfileScreen(
                             val stripped = newVal.removePrefix("@").filter { it.isLetterOrDigit() || it == '_' }.lowercase()
                             editUsername = "@$stripped"
                         },
-                        placeholder = { Text("Ej. @maria_g", color = FifoColors.LightTextMuted) },
+                        placeholder = { Text("Ej. @maria_g", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                         leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = Color(0xFF0284C7)) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -2105,12 +2047,12 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("Fecha de nacimiento / Cumpleaños", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Fecha de nacimiento / Cumpleaños", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = editBirthDate,
                         onValueChange = { editBirthDate = it },
-                        placeholder = { Text("Ej. 14 de Mayo, 1958", color = FifoColors.LightTextMuted) },
+                        placeholder = { Text("Ej. 14 de Mayo, 1958", style = MaterialTheme.typography.bodyMedium, color = FifoColors.SlateStrong) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -2123,7 +2065,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Edad", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                            Text("Edad", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedTextField(
                                 value = editAge,
@@ -2135,7 +2077,7 @@ fun ProfileScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Género / Identidad", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                            Text("Género / Identidad", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedTextField(
                                 value = editGender,
@@ -2149,7 +2091,7 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("Gustos e intereses", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
+                    Text("Gustos e intereses", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = FifoColors.LightTextPrimary)
                     Spacer(modifier = Modifier.height(8.dp))
 
                     FlowRow(
@@ -2165,7 +2107,7 @@ fun ProfileScreen(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(gusto, fontSize = 12.sp, color = FifoColors.NavyPrimary)
+                                    Text(gusto, style = MaterialTheme.typography.labelMedium, color = FifoColors.NavyPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
                                         imageVector = Icons.Default.Close,
@@ -2205,15 +2147,14 @@ fun ProfileScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "¿Falta algún gusto tuyo?",
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = FifoColors.NavyPrimary
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
                                     text = "Explícale a Fifo tus otros gustos durante sus charlas para que aparezcan aquí. Si uno no aparece, solo dale el detalle a él y Fifo lo pondrá en tu perfil.",
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = FifoColors.NavyPrimary.copy(alpha = 0.85f)
                                 )
                             }
@@ -2251,7 +2192,7 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .height(52.dp)
                     ) {
-                        Text("Guardar cambios", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Guardar cambios", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2292,7 +2233,7 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = "Nueva publicación",
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FifoColors.NavyPrimary
                         )
@@ -2304,19 +2245,11 @@ fun ProfileScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Comparte tus vivencias e historias favoritas con tus amigos en Fifo Amigos.",
-                        fontSize = 12.sp,
-                        color = FifoColors.LightTextSecondary,
-                        lineHeight = 16.sp
-                    )
-
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
                         text = "Elige un tema o categoría",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -2336,7 +2269,7 @@ fun ProfileScreen(
                             ) {
                                 Text(
                                     text = cat,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSel) Color.White else FifoColors.NavyPrimary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -2349,7 +2282,7 @@ fun ProfileScreen(
 
                     Text(
                         text = "¿Qué te gustaría compartir hoy?",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = FifoColors.LightTextPrimary
                     )
@@ -2360,8 +2293,8 @@ fun ProfileScreen(
                         placeholder = {
                             Text(
                                 "Ej: Hoy terminé de leer una novela hermosa y salí a caminar por el parque con una tarde soleada...",
-                                fontSize = 13.sp,
-                                color = FifoColors.LightTextMuted
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FifoColors.SlateStrong
                             )
                         },
                         shape = RoundedCornerShape(16.dp),
@@ -2390,7 +2323,7 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Aparecerá en tu perfil y también en el muro de Fifo Amigos.",
-                                fontSize = 11.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = FifoColors.NavyPrimary
                             )
                         }
@@ -2409,7 +2342,7 @@ fun ProfileScreen(
                                 .weight(1f)
                                 .height(48.dp)
                         ) {
-                            Text("Cancelar", fontSize = 14.sp)
+                            Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                         }
 
                         Button(
@@ -2437,7 +2370,7 @@ fun ProfileScreen(
                                 .weight(1f)
                                 .height(48.dp)
                         ) {
-                            Text("Publicar", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Publicar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -2451,6 +2384,7 @@ fun ProfileScreen(
             onDismissRequest = { showVoiceDeleteDialog = false },
             title = {
                 Text(
+                    style = MaterialTheme.typography.titleLarge,
                     text = "Borrar datos de voz",
                     fontWeight = FontWeight.Bold,
                     color = FifoColors.NavyPrimary
@@ -2458,6 +2392,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
+                    style = MaterialTheme.typography.bodyMedium,
                     text = "Se borran las huellas de voz de este teléfono.\n" +
                         "Fifo dejará de reconocer esas voces y no se puede deshacer.",
                     color = FifoColors.LightTextSecondary
@@ -2478,12 +2413,12 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
                 ) {
-                    Text("Borrar", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Borrar", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { showVoiceDeleteDialog = false }) {
-                    Text("Cancelar")
+                    Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
@@ -2496,6 +2431,7 @@ fun ProfileScreen(
             onDismissRequest = { postToDelete = null },
             title = {
                 Text(
+                    style = MaterialTheme.typography.titleLarge,
                     text = "Eliminar publicación",
                     fontWeight = FontWeight.Bold,
                     color = FifoColors.NavyPrimary
@@ -2503,6 +2439,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
+                    style = MaterialTheme.typography.bodyMedium,
                     text = "Se quita de tu perfil y de Fifo Amigos.\nNo se puede recuperar.",
                     color = FifoColors.LightTextSecondary
                 )
@@ -2515,12 +2452,12 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
                 ) {
-                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Eliminar", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { postToDelete = null }) {
-                    Text("Cancelar")
+                    Text("Cancelar", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
