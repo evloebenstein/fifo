@@ -346,9 +346,10 @@ class VoiceIntentRouterTest {
      */
     @Test
     fun testDeviceWordsInsideNarrativesDelegateToTheModel() = runBlocking {
-        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
-            fail("Mencionar un dispositivo dentro de una narración no es una orden")
-            SkillResult(success = false, spokenFeedback = "")
+        val ejecutadas = mutableListOf<String>()
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, args ->
+            ejecutadas += args["feature"]?.toString() ?: "dispositivo"
+            SkillResult(success = true, spokenFeedback = "ok")
         }
 
         val narratives = listOf(
@@ -365,8 +366,10 @@ class VoiceIntentRouterTest {
             "¿Recuerdas qué hora era cuando llegamos?"
         )
         for (phrase in narratives) {
-            assertNull("«$phrase» le toca al modelo", router.routeFastIntent(phrase, executor))
+            assertNull("«$phrase» menciona un dispositivo, no lo pide",
+                router.routeFastIntent(phrase, executor))
         }
+        assertTrue("algo se ejecutó igual: $ejecutadas", ejecutadas.isEmpty())
     }
 
     /**
