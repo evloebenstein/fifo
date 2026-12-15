@@ -16,7 +16,7 @@ import com.fifo.voicepipeline.pipeline.session.UtterancePolicy
  *   aparece como palabra completa («apagaste» no es «apaga»), la frase no está escrita
  *   como pregunta, o —en la hora y la fecha— es la forma canónica corta. Quien menciona
  *   la linterna dentro de una anécdota no está pidiendo luz. Antes esto se parchaba con
- *   una lista de 34 disparadores (`isConversationalOrMemoryQuery`) que decidía por palabras
+ *   una lista de 49 entradas (`isConversationalOrMemoryQuery`) que decidía por palabras
  *   sueltas —«dijo», «ayer», «ropa», «local», «horario»— lo que corresponde al contexto;
  *   esa lista ya no existe.
  * - NUNCA intercepta consultas informativas: recuerdos, personas, anécdotas, recomendaciones,
@@ -36,7 +36,7 @@ import com.fifo.voicepipeline.pipeline.session.UtterancePolicy
  *   de la llamada. Este router tuvo listas propias que contestaban sin invocación;
  *   esa duplicación quedó borrada. Por el mismo motivo el descanso y el silencio se
  *   piden a `UtterancePolicy.isSleepCommand`/`isSilenceCommand` en vez de repetir aquí
- *   las dieciocho frases que la política ya conoce, y el marcador de pregunta viene de
+ *   las veinte frases que la política ya conoce, y el marcador de pregunta viene de
  *   `UtterancePolicy.isWrittenAsQuestion`.
  */
 class VoiceIntentRouter(
