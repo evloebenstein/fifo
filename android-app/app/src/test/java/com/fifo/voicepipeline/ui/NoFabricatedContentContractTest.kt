@@ -532,6 +532,42 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * Tabla de forma del router mecánico (#46 3b).
+     *
+     * No prueba frases: prueba que el router vuelve a traducir órdenes con forma y no a
+     * clasificar conversación con palabras sueltas. Lo que esta unidad borró es lo que la
+     * guarda impide que regrese, y a quién debe pedirle la decisión léxica.
+     */
+    @Test
+    fun `El router no decide que es conversacion leyendo palabras sueltas`() {
+        val router = codeLines("skills/VoiceIntentRouter.kt")
+
+        assertTrue(
+            "Volvió `isConversationalOrMemoryQuery`: una lista de disparadores decide por " +
+                "léxico qué merece el contexto, que es justo lo que había que borrar (issue #46 3b).",
+            router.none { it.contains("isConversationalOrMemoryQuery") },
+        )
+        val substringLexicon = router.filter { it.contains(".contains(\"") }
+        assertTrue(
+            "El router volvió a buscar palabras dentro de la frase: $substringLexicon. «apagaste» " +
+                "contiene «apaga», y una anécdota enciende la linterna; las ramas mecánicas " +
+                "comparan palabras completas con `has`/`hasPhrase`.",
+            substringLexicon.isEmpty(),
+        )
+        assertTrue(
+            "El descanso y el silencio volvieron a tener lista propia en el router. La autoridad " +
+                "léxica es `UtterancePolicy` (ADR-0042) y acá solo se le pide la decisión.",
+            router.any { it.contains("UtterancePolicy.isSleepCommand(") } &&
+                router.any { it.contains("UtterancePolicy.isSilenceCommand(") },
+        )
+        assertTrue(
+            "Ninguna rama mecánica consulta el marcador de pregunta, así que mencionar un " +
+                "dispositivo dentro de una pregunta volvió a ejecutarse.",
+            router.any { it.contains("UtterancePolicy.isWrittenAsQuestion(") },
+        )
+    }
+
     private fun readSource(relative: String): String {
         val tail = "src/main/java/com/fifo/voicepipeline/$relative"
         val override: String? = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")
