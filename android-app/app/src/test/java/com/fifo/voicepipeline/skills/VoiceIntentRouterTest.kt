@@ -292,4 +292,99 @@ class VoiceIntentRouterTest {
         val desc = recallTool.asJsonObject.getAsJsonObject("function").get("description").asString
         assertTrue("Debe mencionar memoria profunda o grafo", desc.contains("memoria profunda") || desc.contains("grafo"))
     }
+    /**
+     * Órdenes mecánicas reales: conservan el camino rápido. Son las frases que la persona
+     * dice todos los días, y cada una se resuelve sin esperar al modelo.
+     */
+    @Test
+    fun testMechanicalCommandsKeepTheirFastPath() = runBlocking {
+        val seen = mutableListOf<String>()
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, args ->
+            seen += "${args["feature"] ?: "-"}|${args["state"] ?: "-"}"
+            SkillResult(success = true, spokenFeedback = "ok")
+        }
+
+        router.routeFastIntent("enciende la linterna", executor)
+        router.routeFastIntent("apaga la luz", executor)
+        router.routeFastIntent("¿me puedes bajar el volumen?", executor)
+        router.routeFastIntent("más fuerte", executor)
+        router.routeFastIntent("¿cuánta batería queda?", executor)
+        router.routeFastIntent("dime la hora", executor)
+        router.routeFastIntent("¿qué día es hoy?", executor)
+        router.routeFastIntent("la linterna", executor)
+
+        assertEquals(
+            listOf(
+                "flashlight|on", "flashlight|off", "volume|down", "volume|up",
+                "battery|-", "time|-", "time|-", "flashlight|on"
+            ),
+            seen
+        )
+    }
+
+    @Test
+    fun testDeviceLocatorAnswersWhenCalledByName() = runBlocking {
+        val executed = mutableListOf<String>()
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { name, _ ->
+            executed += name
+            SkillResult(success = true, spokenFeedback = "pitido")
+        }
+
+        // La forma interrogativa es el comando: se busca al propio Fifo.
+        assertNotNull(router.routeFastIntent("¿Dónde estás, Fifo?", executor))
+        // «¿dónde está el control remoto?» no es una orden al robot.
+        assertNull(router.routeFastIntent("¿dónde está el control remoto que compramos?", executor))
+
+        assertEquals(listOf("find_fifo_device"), executed)
+    }
+
+    /**
+     * La familia de errores que ya no ocurre: mencionar un dispositivo dentro de una
+     * narración o de una pregunta sobre otra cosa. Antes el router decidía con `contains`,
+     * así que «apagaste» era «apaga» y cualquier hora activaba el lector de reloj; hoy
+     * esas frases llegan al modelo, que tiene la hora, la batería y las mismas herramientas.
+     */
+    @Test
+    fun testDeviceWordsInsideNarrativesDelegateToTheModel() = runBlocking {
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            fail("Mencionar un dispositivo dentro de una narración no es una orden")
+            SkillResult(success = false, spokenFeedback = "")
+        }
+
+        val narratives = listOf(
+            "¿Apagaste la luz cuando te fuiste?",
+            "¿la linterna?",
+            "¿A qué hora llega Carmen?",
+            "A qué hora llega Carmen",
+            "El volumen de la tele está altísimo",
+            "La tele suena más fuerte que la radio",
+            "La batería del auto se agotó camino al club",
+            "No encuentro la linterna que usamos en el apagón",
+            "¿Sabes si prendí la luz del pasillo?",
+            "Ayer a esta hora llovía mucho",
+            "¿Recuerdas qué hora era cuando llegamos?"
+        )
+        for (phrase in narratives) {
+            assertNull("«$phrase» le toca al modelo", router.routeFastIntent(phrase, executor))
+        }
+    }
+
+    /**
+     * Qué se delega a propósito: la despedida suelta es conversación, no un comando de
+     * sueño. El modelo la responde y el `InteractionLedger` deja el rastro (#46 3a).
+     */
+    @Test
+    fun testBareFarewellIsConversationWhileExplicitSleepStaysMechanical() = runBlocking {
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            SkillResult(success = true, spokenFeedback = "ok")
+        }
+
+        assertNull(router.routeFastIntent("listo fifo", executor))
+        assertNull(router.routeFastIntent("chao", executor))
+
+        val sleep = router.routeFastIntent("Fifo, hasta luego", executor)
+
+        assertNotNull(sleep)
+        assertEquals(true, sleep?.data?.get("go_to_sleep"))
+    }
 }

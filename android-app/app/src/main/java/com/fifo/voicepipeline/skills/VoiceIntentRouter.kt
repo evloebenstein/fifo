@@ -1,21 +1,32 @@
 package com.fifo.voicepipeline.skills
 
-import android.util.Log
 import com.fifo.voicepipeline.data.session.ContinuousListeningState
 import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.pipeline.session.CallAction
+import com.fifo.voicepipeline.pipeline.session.UtterancePolicy
 
 /**
  * Enrutador de Intenciones Rápidas Locales (Fast-Path Local Intent Router).
  *
  * Principio Arquitectónico Fundamental:
  * - Resuelve en microsegundos (<0.001 ms) ÚNICAMENTE comandos mecánicos y de hardware
- *   sin ambigüedad (colgar/atender llamadas, linterna, volumen, hora, batería, descanso,
+ *   sin ambigüedad (colgar/atender llamadas, linterna, volumen, batería, hora, descanso,
  *   cancelar una ruta activa).
+ * - **Una orden, no una mención.** Cada rama exige la *forma* de la orden: el verbo
+ *   aparece como palabra completa («apagaste» no es «apaga»), la frase no está escrita
+ *   como pregunta, o —en la hora y la fecha— es la forma canónica corta. Quien menciona
+ *   la linterna dentro de una anécdota no está pidiendo luz. Antes esto se parchaba con
+ *   una lista de 34 disparadores (`isConversationalOrMemoryQuery`) que decidía por palabras
+ *   sueltas —«dijo», «ayer», «ropa», «local», «horario»— lo que corresponde al contexto;
+ *   esa lista ya no existe.
  * - NUNCA intercepta consultas informativas: recuerdos, personas, anécdotas, recomendaciones,
  *   recetas médicas, vestimentas, búsquedas de lugares en el pasado, ubicación actual ni
  *   orientación de navegación. Todas retornan `null` para que Groq LPU componga la respuesta
  *   con el contexto enriquecido (espacial, temporal, episódico y GraphRAG).
+ * - Delegar no es perder reconocimiento: la acción ejecutada y la frase de la persona entran
+ *   al `InteractionLedger` (#46 3a), y las mismas habilidades siguen expuestas como
+ *   `tool call` en `GroqToolCatalog`. Una frase larga sobre la batería obtiene entonces una
+ *   respuesta con contexto, no una lectura mecánica fuera de lugar.
  * - No depende de `Context`: el estado que necesita es el [FifoNavigationManager]
  *   y la proyección de escucha, inyectados, así que es puro-JVM y testeable sin
  *   Android. Sin proyección (pruebas JVM) los comandos de escucha solo devuelven
@@ -23,7 +34,10 @@ import com.fifo.voicepipeline.pipeline.session.CallAction
  * - La telefonía **no** se decide acá: [callAction] es la única autoridad léxica
  *   (`UtterancePolicy.classifyCallAction`, ADR-0042) aplicada sobre el estado real
  *   de la llamada. Este router tuvo listas propias que contestaban sin invocación;
- *   esa duplicación quedó borrada.
+ *   esa duplicación quedó borrada. Por el mismo motivo el descanso y el silencio se
+ *   piden a `UtterancePolicy.isSleepCommand`/`isSilenceCommand` en vez de repetir aquí
+ *   las dieciocho frases que la política ya conoce, y el marcador de pregunta viene de
+ *   `UtterancePolicy.isWrittenAsQuestion`.
  */
 class VoiceIntentRouter(
     private val navigationManager: FifoNavigationManager,
@@ -36,10 +50,6 @@ class VoiceIntentRouter(
     private val callAction: (String) -> CallAction? = { null }
 ) {
 
-    companion object {
-        private const val TAG = "VoiceIntentRouter"
-    }
-
     /**
      * Intenta resolver una intención de voz en local si es un comando físico directo.
      * Retorna [SkillResult] si se resolvió localmente, o `null` si debe ser procesada por Groq LPU.
@@ -51,12 +61,14 @@ class VoiceIntentRouter(
         val text = transcript.lowercase().trim()
         if (text.isBlank()) return null
 
-        // ── FILTRO PREVIO: Si la consulta es una pregunta de memoria, personal o conversacional,
-        // PASA DIRECTO A GROQ LPU (Retorna null inmediatamente) ──────────────────────────
-        if (isConversationalOrMemoryQuery(text)) {
-            runCatching { Log.d(TAG, "Consulta conversacional/memoria detectada -> delegando a Groq LPU: '$text'") }
-            return null
-        }
+        // El mismo normalizador de la autoridad léxica: minúsculas, sin acentos, sin
+        // puntuación, espacios colapsados. Así «duérmete» y «duermete» son una sola forma
+        // y «sí, guíame» llega igual que «si guame».
+        val words = UtterancePolicy.normalize(text).split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty()) return null
+        val isQuestion = UtterancePolicy.isWrittenAsQuestion(text)
+        // «Fifo» es invocación y «por favor» es cortesía: ninguna es parte de lo pedido.
+        val core = words.filter { it !in COURTESY_WORDS }
 
         // ── 1. GESTIÓN CRÍTICA DE LLAMADAS: se delega, no se reimplementa ──────────────────
         when (callAction(text)) {
@@ -70,10 +82,10 @@ class VoiceIntentRouter(
         }
 
         // ── 2. MODO ESCUCHA CONTINUA ─────────────────────────────────────────────────────
-        if (text.contains("sigue escuchando") || text.contains("quédate escuchando") ||
-            text.contains("quedate escuchando") || text.contains("modo continuo") ||
-            text.contains("modo conversación") || text.contains("no te duermas") ||
-            text.contains("sigue atento")) {
+        if (core.hasPhrase("sigue", "escuchando") || core.hasPhrase("quedate", "escuchando") ||
+            core.hasPhrase("modo", "continuo") || core.hasPhrase("modo", "conversacion") ||
+            core.hasPhrase("no", "te", "duermas") || core.hasPhrase("sigue", "atento")
+        ) {
             listening?.request(true)
             return SkillResult(
                 success = true,
@@ -81,13 +93,11 @@ class VoiceIntentRouter(
             )
         }
 
-        // ── 3. COMANDOS DE DESCANSO / SILENCIO / DESPEDIDA ───────────────────────────────
-        if (text.contains("deja de escuchar") || text.contains("ya no escuches") || text.contains("silencio") ||
-            text.contains("descansa") || text.contains("duérmete") || text.contains("duermete") ||
-            text.contains("apágate") || text.contains("apagate") || text.contains("cállate") || text.contains("callate") ||
-            text.contains("no necesito nada") || text.contains("no quiero nada") || text.contains("eso es todo") ||
-            text.contains("eso sería todo") || text.contains("listo fifo") || text.contains("chao fifo") ||
-            text == "chao" || text == "adios" || text == "adiós" || text == "hasta luego") {
+        // ── 3. COMANDOS DE DESCANSO / SILENCIO / DESPEDIDA ────────────────────────────────
+        // Sin listas propias: la dueña de ese léxico es UtterancePolicy (ADR-0042). Lo que
+        // antes se atrapaba con «listo fifo» o «chao» a secas ahora es conversación, y la
+        // responde el modelo con la ristra de interacciones delante.
+        if (UtterancePolicy.isSleepCommand(text) || UtterancePolicy.isSilenceCommand(text)) {
             listening?.request(false)
             return SkillResult(
                 success = true,
@@ -97,58 +107,73 @@ class VoiceIntentRouter(
         }
 
         // ── 4. LOCALIZADOR FÍSICO DEL ROBOT FIFO (Beep sonoro) ───────────────────────────
-        if (text.contains("te perdí") || text.contains("te perdi") ||
-            text.contains("dónde estás fifo") || text.contains("donde estas fifo") ||
-            text.contains("dónde está fifo") || text.contains("donde esta fifo") ||
-            (text.contains("suena") && text.contains("fifo"))) {
+        // Aquí la forma interrogativa SÍ es el comando («¿dónde estás, Fifo?»), por eso esta
+        // rama no mira el marcador de pregunta sino que la petición vaya al propio dispositivo.
+        if (words.hasPhrase("te", "perdi") || words.hasPhrase("donde", "estas", "fifo") ||
+            words.hasPhrase("donde", "esta", "fifo") || (words.has("suena") && words.has("fifo"))
+        ) {
             return executeSkill("find_fifo_device", emptyMap())
         }
 
         // ── 5. CONTROL DE HARDWARE DEL TELÉFONO ───────────────────────────────────────────
-        // Linterna
-        if (text.contains("linterna") || (text.contains("luz") && (text.contains("prende") || text.contains("enciende") || text.contains("apaga")))) {
-            val turnOn = !text.contains("apaga") && !text.contains("desactiva")
-            return executeSkill("control_device_hardware", mapOf("feature" to "flashlight", "state" to if (turnOn) "on" else "off"))
+        // Linterna: verbo de encendido o apagado junto a la luz, o el sustantivo solo como
+        // comando corto. «¿Apagaste la luz cuando te fuiste?» no es una orden de Fifo.
+        val lightOn = core.has("prende", "prenda", "prendan", "enciende", "encienda", "enciendan", "activa", "active")
+        val lightOff = core.has("apaga", "apague", "apaguen", "desactiva", "desactive")
+        if (core.has("linterna", "luz", "luces") &&
+            (lightOn || lightOff || core.size <= MAX_BARE_COMMAND_WORDS && !isQuestion)
+        ) {
+            return executeSkill(
+                "control_device_hardware",
+                mapOf("feature" to "flashlight", "state" to if (lightOff) "off" else "on")
+            )
         }
 
-        // Volumen
-        if (text.contains("volumen") || text.contains("más fuerte") || text.contains("más despacio") ||
-            text.contains("más alto") || text.contains("más bajo")) {
+        // Volumen: hace falta una orden de cambio. «El volumen de la tele está altísimo» es
+        // conversación; «baja el volumen» y «más fuerte» son pedidos de volumen.
+        val volumeTurn = core.has(
+            "sube", "suba", "subele", "subir", "baja", "baje", "bajale", "bajar",
+            "pon", "ponle", "ponme", "aumenta", "aumente", "disminuye", "disminuya", "ajusta", "eleva"
+        )
+        val volumeLouder = core.hasPhrase("mas", "fuerte") || core.hasPhrase("mas", "alto") ||
+            core.hasPhrase("mas", "bajo") || core.hasPhrase("mas", "despacio")
+        val volumeNoun = core.has("volumen")
+        if ((volumeNoun && (volumeTurn || core.size <= MAX_BARE_COMMAND_WORDS && !isQuestion)) ||
+            (volumeLouder && core.size <= MAX_COMPARATIVE_REQUEST_WORDS)
+        ) {
             val state = when {
-                text.contains("máximo") || text.contains("todo el volumen") -> "max"
-                text.contains("mínimo") || text.contains("silencio") -> "min"
-                text.contains("baja") || text.contains("despacio") || text.contains("menos") || text.contains("bajo") -> "down"
+                core.has("maximo") || core.hasPhrase("todo", "el", "volumen") -> "max"
+                core.has("minimo") || core.hasPhrase("sin", "volumen") -> "min"
+                core.has("baja", "baje", "bajale", "bajar", "despacio", "menos", "bajo") -> "down"
                 else -> "up"
             }
             return executeSkill("control_device_hardware", mapOf("feature" to "volume", "state" to state))
         }
 
-        // Batería
-        if (text.contains("batería") || text.contains("bateria") || text.contains("cuánta carga") || text.contains("cuanta carga")) {
+        // Batería: se pregunta por la del teléfono, y eso es una frase corta.
+        // «La batería del auto se agotó camino al club» habla de otra cosa.
+        if (core.has("bateria", "carga") && core.size <= MAX_STATUS_QUERY_WORDS) {
             return executeSkill("control_device_hardware", mapOf("feature" to "battery"))
         }
 
-        // Hora y Fecha Directa ("¿Qué hora es?", "¿Qué fecha es?")
-        val isTimeOrDate = (text.contains("hora") && (text.contains("qué") || text.contains("que") || text.contains("dime") || text.contains("sabes") || text.contains("tienes") || text == "la hora" || text == "¿la hora?")) ||
-                (text.contains("día es") || text.contains("dia es") || text.contains("fecha es") || text.contains("qué día") || text.contains("que dia") || text.contains("qué fecha") || text.contains("que fecha"))
-        if (isTimeOrDate && !text.contains("ayer") && !text.contains("año") && !text.contains("semana") && !text.contains("cuando")) {
+        // Hora y Fecha Directa: la forma canónica corta («¿qué hora es?», «dime la fecha»).
+        // Cualquier hora dentro de una frase más larga pregunta por un horario ajeno y lo
+        // responde el modelo, que ya recibe HORA ACTUAL en la ventana de contexto.
+        if (core.any { it in TIME_WORDS } && core.size <= MAX_TIME_REQUEST_WORDS &&
+            (core.size <= MIN_TIME_REQUEST_WITHOUT_MARKER || core.any { it in TIME_REQUEST_MARKERS })
+        ) {
             return executeSkill("control_device_hardware", mapOf("feature" to "time"))
         }
 
         // ── 6. CONFIRMACIÓN NATURAL DE DESTINO PENDIENTE ───────────────────────────────────
         val pending = navigationManager.pendingDestination
         if (pending != null) {
-            val cleanAffirmative = text.replace(Regex("[¿?.,!¡]"), "").trim()
-            val isYes = cleanAffirmative in listOf(
-                "si", "sí", "bueno", "dale", "vamos", "guiame", "guíame", "claro",
-                "por favor", "porfa", "adelante", "ok", "okay", "obvio", "hazlo",
-                "inicia", "comienza", "si por favor", "sí por favor", "si porfa",
-                "sí porfa", "si guiame", "sí guíame", "dale vamos", "dale fifo",
-                "bueno fifo", "si fifo", "sí fifo", "sipo", "sip", "claro que si", "claro que sí",
-                "por favor fifo", "vamos fifo"
-            ) || cleanAffirmative.startsWith("si ") || cleanAffirmative.startsWith("sí ") ||
-                    cleanAffirmative.startsWith("dale ") || cleanAffirmative.startsWith("guiame") ||
-                    cleanAffirmative.startsWith("guíame") || cleanAffirmative.startsWith("vamos")
+            // Afirmativo corto y exacto, en forma normalizada: «sí, guíame» y «Sí guíame» son
+            // la misma cadena, y «dale Fifo» colapsa en «dale».
+            val cleanAffirmative = core.joinToString(" ")
+            val isYes = cleanAffirmative in AFFIRMATIONS ||
+                cleanAffirmative.startsWith("si ") || cleanAffirmative.startsWith("dale ") ||
+                cleanAffirmative.startsWith("guame") || cleanAffirmative.startsWith("vamos")
 
             if (isYes) {
                 val active = navigationManager.confirmPendingDestination()
@@ -171,9 +196,10 @@ class VoiceIntentRouter(
         // ── 7. NAVEGACIÓN PEATONAL ACTIVA (Solo si ya está en curso) ──────────────────────
         if (navigationManager.isNavigating) {
             // Cancelar ruta
-            if (text.contains("cancela la ruta") || text.contains("cancela el viaje") ||
-                text.contains("deja de guiarme") || text.contains("ya no voy") ||
-                text.contains("detén la guía") || text.contains("deten la guia")) {
+            if (core.hasPhrase("cancela", "la", "ruta") || core.hasPhrase("cancela", "el", "viaje") ||
+                core.hasPhrase("deja", "de", "guiarme") || core.hasPhrase("ya", "no", "voy") ||
+                core.hasPhrase("deten", "la", "guia") || core.hasPhrase("detenga", "la", "guia")
+            ) {
                 val destName = navigationManager.activeRoute?.name ?: "el destino"
                 navigationManager.stopNavigation()
                 return SkillResult(
@@ -186,10 +212,9 @@ class VoiceIntentRouter(
             // Las preguntas de orientación ("¿dónde voy?", "¿cuánto falta?",
             // "me desvié", "¿y ahora?") NO se responden con plantillas locales.
             // El sistema inyecta el bloque de CONCIENCIA ESPACIAL y el MODO
-            // NAVEGACIÓN ACTIVA al LLM (ver FifoNavigationManager
-            // .buildSystemPromptContext), que compone la respuesta con la
-            // orientación, la distancia y la ruta reales. Aquí solo quedan las
-            // acciones mecánicas que no admiten redacción (cancelar la ruta).
+            // NAVEGACIÓN ACTIVA al LLM, que compone la respuesta con la orientación,
+            // la distancia y la ruta reales. Aquí solo quedan las acciones mecánicas
+            // que no admiten redacción (cancelar la ruta).
         }
 
         // ── 8. El resto es informativo: lo redacta el LLM ─────────────────────────────────
@@ -201,23 +226,46 @@ class VoiceIntentRouter(
         return null
     }
 
-    /**
-     * Verifica si una frase corresponde a una consulta conversacional, memoria episódica,
-     * recomendación o razonamiento abierto que requiere pasar al LLM.
-     */
-    private fun isConversationalOrMemoryQuery(text: String): Boolean {
-        val memoryTriggers = listOf(
-            "te acuerdas", "te acordás", "recuerdas", "¿recuerdas", "¿te acuerdas",
-            "qué dijo", "que dijo", "qué me dijo", "que me dijo", "dijo",
-            "te mencioné", "te mencione", "te conté", "te conte", "hablamos",
-            "receta", "doctora", "doctor", "médico", "medico", "pastilla",
-            "llevaba puesto", "llevaba puesta", "ropa", "vestida", "vestido",
-            "restaurante", "local", "año pasado", "semana pasada", "ayer",
-            "cómo era que se llamaba", "como era que se llamaba", "cómo se llamaba",
-            "sigue abierto", "sigue funcionando", "cerró", "cerro", "horario",
-            "recomiéndame", "recomiendame", "qué opinas", "que opinas",
-            "por qué", "por que", "sabes si", "sabes qué", "cuéntame", "cuentame"
+    /** Palabra completa: «apagaste» no es «apaga», «cargar» no es «carga». */
+    private fun List<String>.has(vararg forms: String): Boolean = forms.any { it in this }
+
+    /** Tokens contiguos: «te perdí» vale dentro de «ayer te perdí de vista». */
+    private fun List<String>.hasPhrase(vararg phrase: String): Boolean {
+        if (phrase.isEmpty() || size < phrase.size) return false
+        val target = phrase.toList()
+        return windowed(phrase.size).any { it == target }
+    }
+
+    companion object {
+        /** Invocación y cortesía: acompañan la orden, no son la orden. */
+        private val COURTESY_WORDS = setOf("fifo", "por", "favor")
+
+        /** Un sustantivo de hardware solo es comando si la frase no se estira. */
+        private const val MAX_BARE_COMMAND_WORDS = 3
+
+        /** «Más fuerte» pide volumen mientras no sea parte de una comparación ajena. */
+        private const val MAX_COMPARATIVE_REQUEST_WORDS = 4
+
+        /** Pedir el estado de la batería es corto; narrar otra batería es largo. */
+        private const val MAX_STATUS_QUERY_WORDS = 5
+
+        private val TIME_WORDS = setOf("hora", "horas", "fecha", "dia")
+        private val TIME_REQUEST_MARKERS = setOf(
+            "que", "cual", "dime", "digame", "dice", "dices", "sabes", "tienes", "necesito"
         )
-        return memoryTriggers.any { text.contains(it) }
+        private const val MAX_TIME_REQUEST_WORDS = 4
+
+        /** «la hora», «fecha»: dos tokens ya son la petición, sin marcador. */
+        private const val MIN_TIME_REQUEST_WITHOUT_MARKER = 2
+
+        /**
+         * Afirmativos que confirman un destino ya propuesto, en forma normalizada:
+         * [UtterancePolicy.normalize] deja «Sí, guíame» en «si guame» y «dale Fifo» en «dale».
+         */
+        private val AFFIRMATIONS = setOf(
+            "si", "bueno", "dale", "vamos", "guame", "claro", "por favor", "porfa",
+            "adelante", "ok", "okay", "obvio", "hazlo", "inicia", "comienza",
+            "sipo", "sip", "claro que si"
+        )
     }
 }
