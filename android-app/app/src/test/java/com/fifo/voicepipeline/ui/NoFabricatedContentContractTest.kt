@@ -362,6 +362,73 @@ class NoFabricatedContentContractTest {
         organizerName = "Junta de vecinos"
     )
 
+    // ── unidad 2 de #46: el fallo viaja tipado ──────────────────────────
+
+    /**
+     * Fuentes que componen o consumen un turno de diálogo. `VoicePipelineManager`
+     * entra solo por sus devoluciones: también escribe rótulos de estado, y un
+     * rótulo no es locución.
+     */
+    private val dialogSources = listOf(
+        "data/model/DialogTurn.kt",
+        "network/GroqDialogClient.kt",
+        "network/CloudApiClient.kt",
+        "pipeline/session/SpeechCognitionSeam.kt",
+        "pipeline/session/ConversationRepairPolicy.kt",
+        "pipeline/session/VoiceSession.kt",
+        "pipeline/VoicePipelineManager.kt",
+    )
+
+    @Test
+    fun `El dialogo no vuelve a reconocer el fallo por palabras`() {
+        val lexical = dialogSources
+            .flatMap { source -> codeLines(source).map { source to it } }
+            .filter { (_, line) -> line.contains("startsWith(\"Disculp") || line.contains("isAgentError") }
+        assertTrue(
+            "El camino de diálogo vuelve a deducir el fallo del texto devuelto: $lexical. " +
+                "El estado sin salida es `DialogTurn.Unavailable(razón)` y lo decide quien llama " +
+                "al modelo, no quien lee la frase (issue #46).",
+            lexical.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `El dialogo no vuelve a devolver una frase armada de error`() {
+        val armed = dialogSources
+            .flatMap { source -> codeLines(source).map { source to it } }
+            .filter { (_, line) ->
+                line.contains("\"Disculp") && (line.startsWith("return") || line.contains("?: \""))
+            }
+        assertTrue(
+            "Volvió una oración de error devuelta como si fuera respuesta: $armed. El texto estático " +
+                "vive en `DialogTurn.Unavailable.fallbackSpeech()` y solo se locuta cuando el modelo " +
+                "no redactó (issue #46).",
+            armed.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `La costura de cognicion sigue entregando el estado tipado`() {
+        val seam = codeLines("pipeline/session/SpeechCognitionSeam.kt")
+        val sinTipo = ArrayList<String>()
+        for (line in seam) {
+            if (!line.contains("suspend fun generateDialogTurn(") && !line.contains("suspend fun generateRepairTurn(")) {
+                continue
+            }
+            val retorno = seam.dropWhile { it !== line }.firstOrNull { it.startsWith("):") }
+            if (retorno == null || !retorno.startsWith("): DialogTurn")) sinTipo += "$line → $retorno"
+        }
+        assertTrue(
+            "Alguien devolvió la costura a `String` y el fallo volvería a viajar como frase: $sinTipo. " +
+                "`generateDialogTurn` y `generateRepairTurn` entregan `DialogTurn` (issue #46).",
+            sinTipo.isEmpty(),
+        )
+        assertTrue(
+            "La interfaz `SpeechCognitionAdapter` ya no está en el fuente: la costura se saltó.",
+            seam.any { it.contains("interface SpeechCognitionAdapter") },
+        )
+    }
+
     /**
      * Líneas de código del fuente, sin comentarios: un comentario que mencione
      * el patrón no debe activar la guarda, y un literal en el código sí.
