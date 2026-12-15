@@ -31,6 +31,21 @@ class PhoneCallSkill(
 
     companion object {
         private const val TAG = "PhoneCallSkill"
+
+        /**
+         * El número que la persona dictó, o `null` si lo dicho no es marcable. Cualquier letra
+         * lo descarta —un nombre con dígitos no puede volverse destino—; se aceptan espacios,
+         * puntos, guiones, paréntesis y el `+` inicial, y hacen falta entre 3 dígitos (SAMU 131)
+         * y 15. Nada se marca sin pasar por acá.
+         */
+        fun normalizeDialedNumber(raw: String?): String? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (trimmed.any { it.isLetter() }) return null
+            val cleaned = trimmed.filter { it.isDigit() || it in "+-.() " }
+            val digits = cleaned.filter { it.isDigit() }
+            if (digits.length < 3 || digits.length > 15) return null
+            return cleaned.replace(Regex("\\s+"), " ").trim()
+        }
     }
 
     override val name: String = "manage_phone_call"
@@ -50,6 +65,10 @@ class PhoneCallSkill(
             "contact_name": {
                 "type": "string",
                 "description": "Nombre de la persona o servicio de emergencia cuando la acción es 'call' (ej: 'hija Carmen', 'SAMU 131')"
+            },
+            "phone_number": {
+                "type": "string",
+                "description": "Número dictado por la persona cuando no está en la libreta (ej: '+56 9 8765 4321'). Si viene, es el destino: no se busca ni se cae al contacto de emergencia."
             }
         },
         "required": ["action"]
@@ -223,8 +242,12 @@ class PhoneCallSkill(
                 val profile = identity.userProfile.value
                 val lower = contactInput.lowercase()
 
-                var resolvedContactName = profile.emergencyContactName
-                var phoneNumber = when {
+                // Lo que la persona dictó es el destino: si hay número marcable no se busca a
+                // nadie y, sobre todo, no se cae en el contacto de emergencia del perfil.
+                val dictated = normalizeDialedNumber(args["phone_number"]?.toString())
+
+                var resolvedContactName = dictated ?: profile.emergencyContactName
+                var phoneNumber = dictated ?: when {
                     lower.contains("samu") || lower.contains("131") || lower.contains("ambulancia") -> {
                         resolvedContactName = "Ambulancia SAMU 131"
                         "131"

@@ -151,8 +151,8 @@ class GroqToolCatalog {
                     "parameters" to mapOf(
                         "type" to "object",
                         "properties" to mapOf(
-                            "action" to mapOf("type" to "string"),
-                            "search_query" to mapOf("type" to "string")
+                            "action" to mapOf("type" to "string", "enum" to listOf("list", "search", "dictate", "check_permission")),
+                            "query" to mapOf("type" to "string", "description" to "Nombre o parentesco (ej: 'Carmen', 'mamá', 'doctor')")
                         ),
                         "required" to listOf("action")
                     )
@@ -162,28 +162,30 @@ class GroqToolCatalog {
                 "type" to "function",
                 "function" to mapOf(
                     "name" to "control_device_hardware",
-                    "description" to "Control: linterna, volumen, batería, hora",
+                    "description" to "Manos de Fifo sobre el teléfono: linterna (feature=flashlight, state=on/off), volumen del teléfono (feature=volume, state=up/down/max/min), batería (feature=battery) y hora/fecha (feature=time). La linterna del teléfono es la única luz que Fifo puede encender: si la persona dice que está oscuro, ofrece la linterna y espera la confirmación.",
                     "parameters" to mapOf(
                         "type" to "object",
                         "properties" to mapOf(
-                            "action" to mapOf("type" to "string"),
-                            "level" to mapOf("type" to "integer")
+                            "feature" to mapOf("type" to "string", "enum" to listOf("flashlight", "volume", "battery", "time")),
+                            "state" to mapOf("type" to "string", "description" to "'on'/'off' linterna; 'up'/'down'/'max'/'min' volumen; vacío para battery/time")
                         ),
-                        "required" to listOf("action")
+                        "required" to listOf("feature")
                     )
                 )
             ),
             mapOf(
                 "type" to "function",
                 "function" to mapOf(
-                    "name" to "manage_reminders",
-                    "description" to "Recordatorios: add, list, delete",
+                    "name" to "set_reminder",
+                    "description" to "Recordatorios: programar (set), marcar como tomado (complete), borrar (delete), listar (list)",
                     "parameters" to mapOf(
                         "type" to "object",
                         "properties" to mapOf(
-                            "action" to mapOf("type" to "string"),
+                            "action" to mapOf("type" to "string", "enum" to listOf("set", "complete", "delete", "list")),
                             "title" to mapOf("type" to "string"),
-                            "time_str" to mapOf("type" to "string")
+                            "time_str" to mapOf("type" to "string", "description" to "'20:00' o 'en 15 minutos'"),
+                            "category" to mapOf("type" to "string", "enum" to listOf("medication", "family", "hobby", "health", "sport")),
+                            "reminder_id" to mapOf("type" to "string")
                         ),
                         "required" to listOf("action")
                     )
@@ -192,31 +194,17 @@ class GroqToolCatalog {
             mapOf(
                 "type" to "function",
                 "function" to mapOf(
-                    "name" to "manage_calendar_events",
-                    "description" to "Eventos de calendario: add, list, delete",
+                    "name" to "add_calendar_event",
+                    "description" to "Agrega una cita o compromiso al calendario del teléfono (solo agrega: no lista ni borra)",
                     "parameters" to mapOf(
                         "type" to "object",
                         "properties" to mapOf(
-                            "action" to mapOf("type" to "string"),
                             "title" to mapOf("type" to "string"),
-                            "date" to mapOf("type" to "string")
+                            "date_str" to mapOf("type" to "string", "description" to "'martes próximo', '15 de Octubre', 'mañana'"),
+                            "time_str" to mapOf("type" to "string"),
+                            "description" to mapOf("type" to "string")
                         ),
-                        "required" to listOf("action")
-                    )
-                )
-            ),
-            mapOf(
-                "type" to "function",
-                "function" to mapOf(
-                    "name" to "send_sms_message",
-                    "description" to "Envía mensaje SMS a un contacto",
-                    "parameters" to mapOf(
-                        "type" to "object",
-                        "properties" to mapOf(
-                            "phone_number" to mapOf("type" to "string"),
-                            "message" to mapOf("type" to "string")
-                        ),
-                        "required" to listOf("message")
+                        "required" to listOf("title")
                     )
                 )
             ),
@@ -238,7 +226,7 @@ class GroqToolCatalog {
                         "properties" to mapOf(
                             "action" to mapOf("type" to "string"),
                             "taste_name" to mapOf("type" to "string"),
-                            "detail" to mapOf("type" to "string")
+                            "taste_description" to mapOf("type" to "string")
                         ),
                         "required" to listOf("action")
                     )
