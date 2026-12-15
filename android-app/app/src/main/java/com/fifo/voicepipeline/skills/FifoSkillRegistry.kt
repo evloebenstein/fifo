@@ -147,15 +147,11 @@ class FifoSkillRegistry(
     fun getSkill(name: String): FifoSkill? = skills[name]
 
     /**
-     * Genera la lista de herramientas en formato ultra-compacto para Groq LPU,
-     * optimizada para nunca superar el límite de 7,000 ITPM y con soporte GraphRAG.
+     * Herramientas del prompt: la prosa del catálogo y la forma de cada skill registrada.
+     * Pasar `skills.values` es lo que hace imposible que el catálogo anuncie un parámetro
+     * que la skill no lee, u oculte uno que sí lee (#46 unidad 3d).
      */
-    fun getCompactOpenAiToolsJson(): String = groqCatalog.getCompactToolsJson()
-
-    /**
-     * Genera la lista de herramientas dinámicas sanitizadas para Groq/OpenAI.
-     */
-    fun getOpenAiToolsJson(): String = groqCatalog.getDynamicToolsJson(skills.values)
+    fun getCompactOpenAiToolsJson(): String = groqCatalog.getCompactToolsJson(skills.values)
 
     /**
      * Ejecuta una herramienta por nombre con los argumentos recibidos.

@@ -28,13 +28,7 @@ class CurrentLocationSkill(
     override val parameterSchemaJson: String = """
     {
         "type": "object",
-        "properties": {
-            "detail_level": {
-                "type": "string",
-                "enum": ["street_and_city", "city_only"],
-                "description": "Nivel de detalle de la respuesta (por defecto calle y comuna)"
-            }
-        }
+        "properties": {}
     }
     """.trimIndent()
 

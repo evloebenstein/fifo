@@ -53,6 +53,10 @@ class NavigationDirectionsSkill(
                 "type": ["boolean", "null"],
                 "description": "True si el usuario pidió explícitamente abrir o ver el mapa en la pantalla del celular. Por defecto False (guía 100% hablada por voz sin tocar el teléfono)."
             },
+            "real_time": {
+                "type": "boolean",
+                "description": "Verdadero si la persona pide llegar a tiempo o en tiempo real"
+            },
             "navigation_app": {
                 "type": ["string", "null"],
                 "enum": ["google_maps", "waze", null],
