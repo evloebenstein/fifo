@@ -111,6 +111,7 @@ internal class VoiceSessionPipeline(
         onCallAction = { action -> handleCallAction(action) },
         initialMicMuted = initialMicMuted,
         memory = memory,
+        interactions = graph.interactions,
         wakeWordDetector = wakeWordDetector,
         speakerIdentityProvider = speakerIdentityProvider
     )

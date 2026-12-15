@@ -1,6 +1,7 @@
 package com.fifo.voicepipeline.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.fifo.voicepipeline.data.context.BackendDeepContextPort
 import com.fifo.voicepipeline.data.context.ConversationContext
 import com.fifo.voicepipeline.data.contacts.AndroidContactSource
@@ -17,6 +18,7 @@ import com.fifo.voicepipeline.data.modules.UserIdentityModule
 import com.fifo.voicepipeline.data.modules.BackendCommunityRemote
 import com.fifo.voicepipeline.data.modules.BackendMemoryRemote
 import com.fifo.voicepipeline.data.session.ContinuousListeningState
+import com.fifo.voicepipeline.data.session.InteractionLedger
 import com.fifo.voicepipeline.data.session.UserSession
 import com.fifo.voicepipeline.location.FifoLocationHelper
 import com.fifo.voicepipeline.telephony.CallStateCoordinator
@@ -112,12 +114,23 @@ class AppGraph internal constructor(
     @Volatile
     var navigationContextProvider: (() -> String)? = null
 
+    /**
+     * Ristra de interacciones recientes con reloj monótono (#46 unidad 3a).
+     *
+     * La escriben las dos vías —`FifoSkillRegistry.executeSkill` para el
+     * fast-path y para el `tool call` del modelo, `VoiceSession` para los turnos
+     * sin herramienta— y la lee solo `ConversationContext`. Es estado del proceso,
+     * no memoria episódica: no se publica ni se consolida.
+     */
+    val interactions = InteractionLedger(clock = SystemClock::elapsedRealtime)
+
     val conversationContext = ConversationContext(
         identity = identity,
         memory = memory,
         deepContext = BackendDeepContextPort(),
         location = { FifoLocationHelper.getCurrentLocation(appContext, identity.userProfile.value) },
-        navigation = { navigationContextProvider?.invoke().orEmpty() }
+        navigation = { navigationContextProvider?.invoke().orEmpty() },
+        interactions = interactions
     )
 
     companion object {

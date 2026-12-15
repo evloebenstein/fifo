@@ -5,6 +5,8 @@ import com.fifo.voicepipeline.data.memory.InMemoryConversationJournal
 import com.fifo.voicepipeline.data.memory.InMemorySessionMemoryConsolidator
 import com.fifo.voicepipeline.data.memory.JournalStatus
 import com.fifo.voicepipeline.data.model.DialogTurn
+import com.fifo.voicepipeline.data.session.InteractionLedger
+import com.fifo.voicepipeline.data.session.InteractionOrigin
 import com.fifo.voicepipeline.pipeline.PipelineState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -44,7 +46,8 @@ class VoiceSessionMemoryTest {
     }
 
     private fun newSession(
-        outbound: AudioOutboundAdapter = InMemoryAudioOutboundAdapter()
+        outbound: AudioOutboundAdapter = InMemoryAudioOutboundAdapter(),
+        ledger: InteractionLedger? = null
     ): Pair<VoiceSession, SpeechOutboundEngine> {
         val engine = SpeechOutboundEngine(outbound)
         val orchestrator = TurnOrchestrator(
@@ -64,9 +67,40 @@ class VoiceSessionMemoryTest {
             turnOrchestrator = orchestrator,
             speechCognition = cognition,
             memory = memory,
+            interactions = ledger,
             nowProvider = { now }
         )
         return session to engine
+    }
+
+    @Test
+    fun testTurnWithoutToolReachesTheInteractionLedger() = runTest(testDispatcher) {
+        val ledger = InteractionLedger(clock = { now })
+        val (session, _) = newSession(ledger = ledger)
+
+        session.processUserUtterance("Fifo, ¿qué hora es?")
+        testDispatcher.scheduler.runCurrent()
+
+        val facts = ledger.recent()
+        assertEquals(1, facts.size)
+        assertEquals("Fifo, ¿qué hora es?", facts.single().what)
+        assertEquals(InteractionOrigin.MODEL_TURN, facts.single().origin)
+    }
+
+    @Test
+    fun testUnavailableTurnStillLeavesItsInteractionRecorded() = runTest(testDispatcher) {
+        cognition.failureToReturn = DialogTurn.Unavailable(DialogTurn.Reason.NETWORK)
+        val ledger = InteractionLedger(clock = { now })
+        val (session, _) = newSession(ledger = ledger)
+
+        session.processUserUtterance("Fifo, ¿qué hora es?")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(
+            "la persona pidió algo aunque el modelo no respondiera: la ráfaga debe verse igual",
+            1,
+            ledger.recent().size
+        )
     }
 
     @Test
