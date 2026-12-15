@@ -8,11 +8,12 @@ import org.junit.Test
  * El bloque de herramientas tiene presupuesto y se mide (#46 unidad 3d).
  *
  * Derivar la forma del `parameterSchemaJson` de cada skill es gratis solo si no se arrastra la
- * prosa larga del schema: medido sobre las 13 herramientas publicadas, el catálogo escrito a mano
- * eran 5.674 caracteres; la forma derivada sin descripciones de propiedad son 5.321, y llevar
- * también las descripciones del schema sube a 10.903 (+92 %) por texto que en parte duplica la
- * descripción de la herramienta. Con el techo de 7.000 ITPM de Groq y el historial de la
- * conversación en el mismo pedido, ese salto no es neutro.
+ * prosa larga del schema. Los cuatro números están medidos sobre el JSON real de estas 13
+ * herramientas: 5.674 caracteres con el catálogo escrito a mano y 32 parámetros; 7.595 con la forma
+ * derivada y la prosa curada antes de recortar; 7.215 con las pistas duplicadas fuera y 51
+ * parámetros; 11.538 si además viajan las descripciones del schema (+60 % sobre lo que va aquí,
+ * medido con la sonda P6 del arnés de mutación). Con el techo de 7.000 ITPM de Groq y el historial
+ * de la conversación en el mismo pedido, ese salto no es neutro.
  *
  * La guarda fija los dos números: el bloque no puede crecer del presupuesto ni vaciarse de
  * parámetros para cumplirlo (recuperar las manos ocultas es el objetivo del cambio).
