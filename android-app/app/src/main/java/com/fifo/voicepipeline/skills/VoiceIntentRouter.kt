@@ -109,8 +109,12 @@ class VoiceIntentRouter(
         // ── 4. LOCALIZADOR FÍSICO DEL ROBOT FIFO (Beep sonoro) ───────────────────────────
         // Aquí la forma interrogativa SÍ es el comando («¿dónde estás, Fifo?»), por eso esta
         // rama no mira el marcador de pregunta sino que la petición vaya al propio dispositivo.
-        if (words.hasPhrase("te", "perdi") || words.hasPhrase("donde", "estas", "fifo") ||
-            words.hasPhrase("donde", "esta", "fifo") || (words.has("suena") && words.has("fifo"))
+        // La invocación puede ir antes o después: «Fifo, ¿dónde estás?» vale igual que
+        // «¿Dónde estás, Fifo?». La cota separa «dónde estás» de «dónde está la farmacia».
+        val asksDevice = core.hasPhrase("donde", "estas") || core.hasPhrase("donde", "esta") ||
+            core.has("suena")
+        if (words.hasPhrase("te", "perdi") ||
+            (words.has("fifo") && asksDevice && core.size <= MAX_LOCATOR_WORDS)
         ) {
             return executeSkill("find_fifo_device", emptyMap())
         }
@@ -242,6 +246,9 @@ class VoiceIntentRouter(
 
         /** Un sustantivo de hardware solo es comando si la frase no se estira. */
         private const val MAX_BARE_COMMAND_WORDS = 3
+
+        /** Buscar al dispositivo es corto; buscar un lugar en el mapa no lo es. */
+        private const val MAX_LOCATOR_WORDS = 3
 
         /** «Más fuerte» pide volumen mientras no sea parte de una comparación ajena. */
         private const val MAX_COMPARATIVE_REQUEST_WORDS = 4

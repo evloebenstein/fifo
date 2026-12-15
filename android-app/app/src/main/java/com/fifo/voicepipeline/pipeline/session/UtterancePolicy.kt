@@ -348,13 +348,32 @@ object UtterancePolicy {
         text.contains('?') || text.contains('¿')
 
     /**
+     * Escudo del anuncio de timbrado: una orden de llamada es corta y no es la
+     * propia frase que Fifo locuta («Diga 'Fifo contesta' o 'Fifo cuelga'»).
+     *
+     * Vive acá y no en la sesión porque los dos caminos la necesitan: la sesión
+     * y el router la heredan por [classifyCallAction], sin copiar la regla. Sin
+     * este escudo, un eco del anuncio —o una frase larga que menciona
+     * «contesta»— contesta una llamada que nadie pidió.
+     */
+    fun isExplicitCallCommand(text: String): Boolean {
+        val query = extractQuery(text).lowercase().trim()
+        if (query.isBlank() || query.length > MAX_CALL_COMMAND_CHARS) return false
+        if (ANNOUNCEMENT_MARKERS.any { query.contains(it) }) return false
+        // El anuncio completo («Fifo contesta o Fifo cuelga») no es una orden.
+        if (query.contains(" o ")) return false
+        return query.split(Regex("\\s+")).count { it.isNotBlank() } <= MAX_CALL_COMMAND_WORDS
+    }
+
+    /**
      * Clasifica un comando determinista de control de llamada.
      *
      * Regla estricta (AGENTS.md): la invocación "Fifo" es obligatoria en todos
-     * los casos. "contesta" o "cuelga" aislados NO son comandos válidos.
+     * los casos. "contesta" o "cuelga" aislados NO son comandos válidos, y el
+     * anuncio de timbrado tampoco ([isExplicitCallCommand]).
      */
     fun classifyCallAction(text: String, isRinging: Boolean): CallAction? {
-        if (!isWakeWord(text)) return null
+        if (!isWakeWord(text) || !isExplicitCallCommand(text)) return null
         val normalized = normalize(text)
 
         val statusWords = listOf("quien llama", "quien es", "quien esta llamando")
@@ -377,4 +396,11 @@ object UtterancePolicy {
         if (hangupWords.any { normalized.contains(it) }) return CallAction.HANGUP
         return null
     }
+
+    /** Una orden de llamada es corta; una frase que la menciona no lo es. */
+    private const val MAX_CALL_COMMAND_CHARS = 40
+    private const val MAX_CALL_COMMAND_WORDS = 4
+
+    /** Verbos del propio anuncio: «Diga 'Fifo contesta'…». */
+    private val ANNOUNCEMENT_MARKERS = listOf("diga", "decir", "dice")
 }

@@ -5,6 +5,7 @@ import com.fifo.voicepipeline.data.memory.JournalEntry
 import com.fifo.voicepipeline.data.session.InteractionLedger
 import com.fifo.voicepipeline.pipeline.PipelineState
 import com.fifo.voicepipeline.skills.FifoSkillRegistry
+import com.fifo.voicepipeline.skills.SkillResult
 import com.fifo.voicepipeline.telephony.CallSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,12 @@ class VoiceSession(
     private val turnOrchestrator: TurnOrchestrator = TurnOrchestrator(scope, speechOutbound),
     private val speechCognition: SpeechCognitionAdapter = InMemorySpeechCognitionAdapter(),
     private val skillRegistry: FifoSkillRegistry? = null,
+    /**
+     * Camino mecánico del grafo (#46 unidad 3e): el mismo router que resuelve sin
+     * red en el legacy. Se inyecta porque construir el registry pide `Context` y
+     * este módulo se prueba en JVM. `null` deja todo el turno en manos del modelo.
+     */
+    private val fastPath: (suspend (String) -> SkillResult?)? = null,
     private val callState: StateFlow<CallSnapshot>? = null,
     private val onCallAction: ((CallAction) -> Boolean)? = null,
     initialMicMuted: Boolean = false,
@@ -377,8 +384,9 @@ class VoiceSession(
 
             // Control de llamada determinista y con palabra de activación completa.
             // Se evalúa después del escudo de eco para no auto-contestar con el propio TTS.
+            // El escudo del anuncio lo aplica la propia política (ADR-0042).
             val callSnapshot = callState?.value
-            val callAction = if (callSnapshot?.hasCall == true && isExplicitCallCommand(text)) {
+            val callAction = if (callSnapshot?.hasCall == true) {
                 turnOrchestrator.classifyCallAction(text, callSnapshot.isRinging)
             } else {
                 null
@@ -460,7 +468,12 @@ class VoiceSession(
                 cleanedQuery
             }
 
-            val turn = speechCognition.generateDialogTurn(queryForLlm, skillRegistry, speaker)
+            // Camino mecánico antes que la red (#46 unidad 3e). Recibe la frase cruda:
+            // el localizador necesita la invocación y `extractQuery` la borra. El
+            // descanso queda fuera para que la despedida la siga redactando el modelo.
+            val mechanical = if (isSleepCommand) null else fastPath?.invoke(text)
+            val turn = mechanical?.let { DialogTurn.Spoken(it.spokenFeedback) }
+                ?: speechCognition.generateDialogTurn(queryForLlm, skillRegistry, speaker)
             val response = when (turn) {
                 is DialogTurn.Spoken -> turn.text
                 is DialogTurn.Unavailable -> turn.fallbackSpeech()
@@ -474,6 +487,12 @@ class VoiceSession(
                 needsRepair = turn is DialogTurn.Unavailable
             )
             interactions?.recordUtterance(text)
+
+            // Una ruta recién confirmada deja la ventana abierta: la persona puede
+            // encargar una parada sin volver a decir "Fifo".
+            if (mechanical?.data?.get("keep_listening") == true) {
+                turnOrchestrator.startFollowUpWindow()
+            }
 
             // Si era una orden de descanso/dormir, habla la despedida empática del LLM y luego va a dormir
             if (isSleepCommand) {
@@ -567,20 +586,6 @@ class VoiceSession(
             // La locución continúa; el turno se reintentará en la próxima sesión
             // solo si el diario alcanzó a persistirlo.
         }
-    }
-
-    /**
-     * Evita que un eco largo del anuncio ("Diga 'Fifo contesta' o 'Fifo cuelga'")
-     * se confunda con una orden real. La orden debe ser corta y no contener verbos
-     * de habla del propio anuncio.
-     */
-    private fun isExplicitCallCommand(rawText: String): Boolean {
-        val query = turnOrchestrator.extractQuery(rawText).lowercase().trim()
-        if (query.isBlank() || query.length > 40) return false
-        if (query.contains("diga") || query.contains("decir") || query.contains("dice")) return false
-        // El anuncio completo ("Fifo contesta o Fifo cuelga") no es una orden.
-        if (query.contains(" o ")) return false
-        return query.split(Regex("\\s+")).count { it.isNotBlank() } <= 4
     }
 
     /**
