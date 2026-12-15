@@ -1,0 +1,251 @@
+package com.fifo.voicepipeline.pipeline.session
+
+import com.fifo.voicepipeline.audio.VadProcessor
+import com.fifo.voicepipeline.data.memory.InMemoryConversationJournal
+import com.fifo.voicepipeline.data.memory.InMemorySessionMemoryConsolidator
+import com.fifo.voicepipeline.data.session.InteractionLedger
+import com.fifo.voicepipeline.data.session.InteractionOrigin
+import com.fifo.voicepipeline.skills.SkillResult
+import com.fifo.voicepipeline.skills.SkillSchemasFromSource
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * El camino mecánico también corre en `SESSION` (#46 unidad 3e).
+ *
+ * Hasta aquí el router solo se llamaba desde el facade legacy, así que con
+ * `VOICE_SESSION_ENABLED` encendido en release la linterna, la hora y el localizador
+ * pagaban una ida a la red. Estas pruebas fijan el contrato de la costura: quién habla,
+ * qué texto recibe, qué queda escrito y qué no se intercepta.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class VoiceSessionFastPathTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private val testScope = TestScope(testDispatcher)
+
+    private lateinit var journal: InMemoryConversationJournal
+    private lateinit var consolidator: InMemorySessionMemoryConsolidator
+    private lateinit var memory: MemoryCoordinator
+    private lateinit var cognition: InMemorySpeechCognitionAdapter
+    private lateinit var outbound: RecordingOutbound
+    private lateinit var orchestrator: TurnOrchestrator
+    private var now = 1_000L
+
+    /** Frases que llegaron a la costura, en orden. */
+    private val seamCalls = mutableListOf<String>()
+
+    @Before
+    fun setUp() {
+        journal = InMemoryConversationJournal()
+        consolidator = InMemorySessionMemoryConsolidator()
+        memory = MemoryCoordinator(
+            journal = journal,
+            consolidator = consolidator,
+            scope = testScope,
+            userIdProvider = { "usr_test" },
+            clock = { now },
+            sessionId = "ses_test"
+        )
+        cognition = InMemorySpeechCognitionAdapter()
+        outbound = RecordingOutbound()
+        seamCalls.clear()
+        orchestrator = TurnOrchestrator(
+            scope = testScope,
+            speechOutbound = SpeechOutboundEngine(outbound),
+            autoSleepTimeoutMs = 10_000L,
+            followUpTimeoutMs = 5_000L
+        )
+    }
+
+    private fun session(
+        ledger: InteractionLedger? = null,
+        fastPath: (suspend (String) -> SkillResult?)? = { text ->
+            seamCalls += text
+            SkillResult(success = true, spokenFeedback = "Linterna encendida.")
+        }
+    ): VoiceSession = VoiceSession(
+        scope = testScope,
+        outboundAdapter = outbound,
+        speechSegmenter = SpeechSegmenter(
+            vad = VadProcessor(clock = { 0L }),
+            preRollCapacity = 5
+        ),
+        speechOutbound = SpeechOutboundEngine(outbound),
+        turnOrchestrator = orchestrator,
+        speechCognition = cognition,
+        memory = memory,
+        interactions = ledger,
+        fastPath = fastPath,
+        nowProvider = { now }
+    )
+
+    @Test
+    fun testMechanicalActionSpeaksWithoutCallingTheModel() = runTest(testDispatcher) {
+        val s = session()
+
+        s.processUserUtterance("Fifo prende la linterna")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(listOf("Fifo prende la linterna"), seamCalls)
+        assertTrue(
+            "la acción mecánica pagó una ida a la red: ${cognition.receivedQueries}",
+            cognition.receivedQueries.isEmpty()
+        )
+        assertEquals(listOf("Linterna encendida."), outbound.spoken)
+    }
+
+    /**
+     * La costura recibe la frase cruda. Con la consulta extraída el localizador pierde la
+     * invocación («Fifo, ¿dónde estás?» → «¿dónde estás?») y la rama que busca al
+     * dispositivo deja de dispararse.
+     */
+    @Test
+    fun testSeamReceivesTheRawUtteranceNotTheExtractedQuery() = runTest(testDispatcher) {
+        val s = session()
+
+        s.processUserUtterance("Fifo, ¿dónde estás?")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(listOf("Fifo, ¿dónde estás?"), seamCalls)
+    }
+
+    @Test
+    fun testMechanicalTurnIsJournalledAndLeavesItsInteraction() = runTest(testDispatcher) {
+        val ledger = InteractionLedger(clock = { now })
+        val s = session(ledger = ledger)
+
+        s.processUserUtterance("Fifo prende la linterna")
+        testDispatcher.scheduler.runCurrent()
+
+        val entry = journal.all().single()
+        assertEquals("Fifo prende la linterna", entry.userText)
+        assertEquals("Linterna encendida.", entry.assistantText)
+        assertFalse("una acción ejecutada no es un turno para reparar", entry.needsRepair)
+
+        val fact = ledger.recent().single()
+        assertEquals("Fifo prende la linterna", fact.what)
+        assertEquals(InteractionOrigin.MODEL_TURN, fact.origin)
+    }
+
+    @Test
+    fun testSleepCommandStillGoesToTheModelForItsFarewell() = runTest(testDispatcher) {
+        val s = session()
+
+        s.processUserUtterance("Fifo, duérmete")
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue("el descanso se resolvió con una frase enlatada: $seamCalls", seamCalls.isEmpty())
+        assertEquals(1, cognition.receivedQueries.size)
+        assertEquals(listOf(cognition.responseToReturn), outbound.spoken)
+    }
+
+    @Test
+    fun testSilenceCommandNeverReachesTheSeam() = runTest(testDispatcher) {
+        val s = session()
+
+        s.processUserUtterance("Fifo silencio")
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue(seamCalls.isEmpty())
+        assertTrue(cognition.receivedQueries.isEmpty())
+        assertTrue(outbound.spoken.isEmpty())
+    }
+
+    @Test
+    fun testUnresolvedIntentFallsThroughToTheModel() = runTest(testDispatcher) {
+        val s = session(fastPath = { text -> seamCalls += text; null })
+
+        s.processUserUtterance("Fifo, ¿qué me recomendaste para la presión?")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, seamCalls.size)
+        assertEquals(1, cognition.receivedQueries.size)
+        assertEquals(listOf(cognition.responseToReturn), outbound.spoken)
+    }
+
+    @Test
+    fun testWithoutSeamEveryTurnGoesToTheModel() = runTest(testDispatcher) {
+        val s = session(fastPath = null)
+
+        s.processUserUtterance("Fifo prende la linterna")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, cognition.receivedQueries.size)
+        assertEquals(listOf(cognition.responseToReturn), outbound.spoken)
+    }
+
+    @Test
+    fun testKeepListeningOpensTheFollowUpWindow() = runTest(testDispatcher) {
+        val s = session(fastPath = { text ->
+            seamCalls += text
+            SkillResult(
+                success = true,
+                spokenFeedback = "Ruta iniciada hacia la farmacia.",
+                data = mapOf("keep_listening" to true)
+            )
+        })
+
+        s.processUserUtterance("Fifo, sí, guíame")
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue(
+            "una ruta recién confirmada cerró la ventana: la persona tiene que volver a decir Fifo",
+            orchestrator.expectFollowUp.value
+        )
+    }
+
+    @Test
+    fun testWithoutKeepListeningTheWindowStaysClosed() = runTest(testDispatcher) {
+        val s = session()
+
+        s.processUserUtterance("Fifo prende la linterna")
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse(orchestrator.expectFollowUp.value)
+    }
+
+    /**
+     * Guarda de cableado. El parámetro tiene default `null`, así que si el pipeline deja
+     * de pasarlo el fast-path se apaga en silencio y ninguna prueba de comportamiento se
+     * pone roja: las de arriba construyen su propia sesión. Esta lee el fuente de
+     * producción, que es el único lugar donde la costura se conecta de verdad.
+     */
+    @Test
+    fun testProductionPipelineWiresTheSeamToTheRegistryFastPath() {
+        val source = SkillSchemasFromSource.sourceOf("pipeline/session/VoiceSessionPipeline.kt")
+        val wiring = Regex("""fastPath\s*=\s*\{[^}]*tryExecuteVoiceIntent[^}]*\}""")
+        assertTrue(
+            "VoiceSessionPipeline no conecta fastPath con tryExecuteVoiceIntent: el camino mecánico queda apagado en SESSION",
+            wiring.containsMatchIn(source)
+        )
+    }
+
+    private class RecordingOutbound : AudioOutboundAdapter {
+        val spoken = mutableListOf<String>()
+
+        override var isSpeaking: Boolean = false
+            private set
+
+        override fun speak(
+            text: String,
+            onRmsUpdate: ((Double) -> Unit)?,
+            onFinish: (() -> Unit)?
+        ) {
+            spoken.add(text)
+            isSpeaking = true
+            onRmsUpdate?.invoke(0.5)
+        }
+
+        override fun stop() {
+            isSpeaking = false
+        }
+    }
+}

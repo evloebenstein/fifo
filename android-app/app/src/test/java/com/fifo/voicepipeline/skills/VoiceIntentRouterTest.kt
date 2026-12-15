@@ -339,6 +339,33 @@ class VoiceIntentRouterTest {
     }
 
     /**
+     * La invocación acompaña la orden, no la encabeza: «Fifo, ¿dónde estás?» tiene que
+     * sonar igual que «¿Dónde estás, Fifo?». Antes la rama pedía los tokens contiguos
+     * `donde estas fifo`, así que la invocación al inicio —la forma natural— se iba al
+     * modelo. La cota de palabras separa buscar al robot de buscar un lugar.
+     */
+    @Test
+    fun testDeviceLocatorIgnoresInvocationPosition() = runBlocking {
+        val executed = mutableListOf<String>()
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { name, _ ->
+            executed += name
+            SkillResult(success = true, spokenFeedback = "pitido")
+        }
+
+        assertNotNull(router.routeFastIntent("Fifo, ¿dónde estás?", executor))
+        assertNotNull(router.routeFastIntent("Fifo donde estas", executor))
+        assertNotNull(router.routeFastIntent("¿Dónde estás, Fifo?", executor))
+        assertNotNull(router.routeFastIntent("Fifo suena", executor))
+        assertNotNull(router.routeFastIntent("Fifo, te perdí", executor))
+
+        // Un lugar no es el robot, aunque la frase empiece con la invocación.
+        assertNull(router.routeFastIntent("Fifo, ¿dónde está la farmacia?", executor))
+        assertNull(router.routeFastIntent("Fifo, la tele suena más fuerte que la radio", executor))
+
+        assertEquals(List(5) { "find_fifo_device" }, executed)
+    }
+
+    /**
      * La familia de errores que ya no ocurre: mencionar un dispositivo dentro de una
      * narración o de una pregunta sobre otra cosa. Antes el router decidía con `contains`,
      * así que «apagaste» era «apaga» y cualquier hora activaba el lector de reloj; hoy

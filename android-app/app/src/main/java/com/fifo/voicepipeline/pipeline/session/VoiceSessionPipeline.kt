@@ -107,6 +107,7 @@ internal class VoiceSessionPipeline(
         outboundAdapter = outbound,
         speechCognition = cloudClient,
         skillRegistry = skillRegistry,
+        fastPath = { transcript -> skillRegistry.tryExecuteVoiceIntent(transcript) },
         callState = telephony.callState,
         onCallAction = { action -> handleCallAction(action) },
         initialMicMuted = initialMicMuted,

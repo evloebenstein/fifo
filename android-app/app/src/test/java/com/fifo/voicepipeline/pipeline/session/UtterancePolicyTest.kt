@@ -253,6 +253,26 @@ class UtterancePolicyTest {
         assertNull(UtterancePolicy.classifyCallAction("Fifo responde", isRinging = false))
     }
 
+    /**
+     * El escudo del anuncio vive en la política y lo aplica [UtterancePolicy.classifyCallAction]:
+     * los dos caminos (`SESSION` y el router del legacy) heredan la misma regla sin
+     * copiarla. Sin esto, el eco de «Diga 'Fifo contesta' o 'Fifo cuelga'» contesta solo.
+     */
+    @Test
+    fun `el anuncio de timbrado y la frase larga no son ordenes de llamada`() {
+        val announcement = "Diga 'Fifo contesta' o 'Fifo cuelga'"
+        assertFalse(UtterancePolicy.isExplicitCallCommand(announcement))
+        assertNull(UtterancePolicy.classifyCallAction(announcement, isRinging = true))
+        assertNull(UtterancePolicy.classifyCallAction(announcement, isRinging = false))
+
+        val longMention = "Fifo contesta la llamada cuando deje de sonar la television"
+        assertFalse(UtterancePolicy.isExplicitCallCommand(longMention))
+        assertNull(UtterancePolicy.classifyCallAction(longMention, isRinging = true))
+
+        assertTrue(UtterancePolicy.isExplicitCallCommand("Fifo contesta"))
+        assertEquals(CallAction.ANSWER, UtterancePolicy.classifyCallAction("Fifo contesta", isRinging = true))
+    }
+
     // ── Cascada acústica + léxica (ADR-0043) ──────────────────────────────
 
     @Test
