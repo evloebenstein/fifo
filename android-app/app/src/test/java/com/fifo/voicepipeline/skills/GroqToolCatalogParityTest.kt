@@ -5,74 +5,93 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
- * Paridad entre el catálogo de herramientas y las manos reales (#46 3c).
+ * Paridad entre el catálogo de herramientas y las manos reales (#46 unidades 3c y 3d).
  *
- * El prompt se arma con [GroqToolCatalog.getCompactToolsJson]
- * (`GroqDialogClient.kt:255`), así que lo que este catálogo declara es literalmente
- * lo que el modelo obedece. Cuando un nombre o un parámetro diverge de la skill, la
- * invocación no falla en voz alta: la skill toma su default y Fifo hace otra cosa.
- * Medido sobre `b26e073`: `control_device_hardware` publicaba `action`/`level` mientras
- * `PhoneDeviceControlSkill.kt:56` lee `feature`/`state` con default `"time"`, o sea que
- * «está oscuro» terminaba en la hora del teléfono; y `manage_reminders`,
- * `manage_calendar_events` y `send_sms_message` no correspondían a ninguna skill.
+ * El prompt se arma con [GroqToolCatalog.getCompactToolsJson] (llamado desde
+ * `FifoSkillRegistry.getCompactOpenAiToolsJson`, usado en `network/GroqDialogClient.kt:255`), así
+ * que lo que ese catálogo declara es literalmente lo que el modelo obedece. Sobre `b26e073` se
+ * midieron dos fallas silenciosas: nombres y parámetros escritos a mano que ninguna skill leía
+ * (`control_device_hardware(action, level)` contra `feature`/`state`, `manage_reminders`,
+ * `manage_calendar_events`, `send_sms_message`) y parámetros que la skill sí leía pero el catálogo
+ * nunca publicó, con lo cual la mano estaba invisible (`phone_number`, `navigation_app`, 15 de los
+ * 17 argumentos de perfil incluida la puerta `has_explicit_consent`).
  *
- * Qué prueba y hasta dónde:
- * - Del lado del catálogo lee el **JSON real** que se manda a Groq, no una copia del fuente.
- * - Del lado de la skill recorre el fuente buscando `override val name` y las lecturas
- *   literales `args["…"]`. No instancia las skills: necesitan `Context`, y este módulo no
- *   tiene Robolectric ni Mockito. Por eso prueba **nombres**, no comportamiento: si alguien
- *   renombra un parámetro en la skill y deja el catálogo igual, la guarda revienta; si lee
- *   el argumento por una vía no literal, esta guarda no lo ve.
+ * La unidad 3d quita la causa: la forma sale del `parameterSchemaJson` de cada skill. Estas
+ * guardas cortan los dos sentidos de la deriva y el modo de fallo:
+ * - `publicado -> leído`: un parámetro que la skill descarta no debe estar en el prompt.
+ * - `leído -> publicado`: una mano real no puede quedar invisible para el modelo.
+ * - `registrada -> publicada`: una skill nueva entra al catálogo o se excluye escribiendo por qué.
+ *
+ * Hasta dónde llegan: se lee el **JSON real** del catálogo y el fuente de cada skill, pero no se
+ * instancia nada — las skills necesitan `Context` y el módulo no tiene Robolectric ni Mockito.
+ * Prueban nombres y forma, no comportamiento: un acceso a `args` por una vía no literal, o un
+ * `startActivity` mal, escapan.
  */
 class GroqToolCatalogParityTest {
 
-    private val toolsJson = JsonParser.parseString(GroqToolCatalog().getCompactToolsJson()).asJsonArray
+    /** Manos registradas que se dejan fuera a propósito, con su razón. */
+    private val excluidas = mapOf(
+        "call_contact" to "solapa con manage_phone_call: dos herramientas marcando un número " +
+            "invitan al modelo a elegir la que no tiene manos de llamada entrante",
+    )
 
-    private fun tool(name: String) = toolsJson.firstOrNull {
+    private val declared = SkillSchemasFromSource.declared()
+    private val byName = declared.associateBy { it.name }
+    private val toolsJson = JsonParser
+        .parseString(GroqToolCatalog().getCompactToolsJson(SkillSchemasFromSource.skills()))
+        .asJsonArray
+
+    private fun function(name: String) = toolsJson.firstOrNull {
         it.asJsonObject.getAsJsonObject("function").get("name").asString == name
     }?.asJsonObject?.getAsJsonObject("function")
 
-    /** Nombres reales que el registro puede ejecutar, con los argumentos que cada skill lee. */
-    private val skills: Map<String, Set<String>> by lazy {
-        skillSources().mapNotNull { file ->
-            val text = file.readText()
-            val name = Regex("""override val name\s*:\s*String\s*=\s*"([a-z_]+)"""").find(text)?.groupValues?.get(1)
-                ?: Regex("""override val name\s*=\s*"([a-z_]+)"""").find(text)?.groupValues?.get(1)
-                ?: return@mapNotNull null
-            name to Regex("""args\["([a-z_]+)"\]""").findAll(text).map { it.groupValues[1] }.toSet()
-        }.toMap()
-    }
-
-    private fun advertisedNames() = toolsJson.map {
+    private fun publishedNames() = toolsJson.map {
         it.asJsonObject.getAsJsonObject("function").get("name").asString
     }
 
-    private fun advertisedProps(name: String): Set<String> =
-        tool(name)?.getAsJsonObject("parameters")?.getAsJsonObject("properties")?.keySet() ?: emptySet()
+    private fun props(name: String): Set<String> =
+        function(name)?.getAsJsonObject("parameters")?.getAsJsonObject("properties")?.keySet() ?: emptySet()
 
-    private fun advertisedRequired(name: String): Set<String> =
-        tool(name)?.getAsJsonObject("parameters")?.get("required")?.asJsonArray
+    private fun required(name: String): Set<String> =
+        function(name)?.getAsJsonObject("parameters")?.get("required")?.asJsonArray
             ?.map { it.asString }?.toSet() ?: emptySet()
+
+    private fun enums(name: String, prop: String): Set<String> =
+        function(name)?.getAsJsonObject("parameters")?.getAsJsonObject("properties")
+            ?.getAsJsonObject(prop)?.getAsJsonArray("enum")?.map { it.asString }?.toSet() ?: emptySet()
+
+    /** Los argumentos que cada skill lee literalmente de `args`. */
+    private fun reads(name: String) = byName[name]?.argsRead ?: emptySet()
+
+    @Test
+    fun `el fuente de cada skill esta realmente disponible`() {
+        assertTrue(
+            "SkillSchemasFromSource no encontró las skills: la paridad pasaría en blanco.",
+            declared.size >= 12,
+        )
+        assertTrue(
+            "FifoSkillRegistry no declaró registerSkill(...): la guarda de inventario no mediría nada.",
+            declared.count { it.registered } >= 12,
+        )
+    }
 
     @Test
     fun `toda herramienta publicada existe como skill`() {
-        val inventadas = advertisedNames().filter { it !in skills }
+        val inventadas = publishedNames().filter { it !in byName }
         assertTrue(
             "El catálogo publica herramientas que nadie registró: $inventadas. El modelo las llama, " +
-                "`FifoSkillRegistry.executeSkill` no las encuentra y Fifo locuta un fallo enlatado. " +
-                "Renombra al nombre real de la skill o quita la entrada.",
+                "`FifoSkillRegistry.executeSkill` no las encuentra y Fifo locuta un fallo enlatado.",
             inventadas.isEmpty(),
         )
     }
 
     @Test
     fun `todo parametro publicado lo lee su skill`() {
-        val huerfanos = advertisedNames().flatMap { name ->
-            val leidos = skills[name] ?: return@flatMap emptyList()
-            advertisedProps(name).filter { it !in leidos }.map { "$name.$it (la skill lee ${leidos.sorted()})" }
+        val huerfanos = publishedNames().flatMap { name ->
+            val leidos = reads(name)
+            props(name).filter { it !in leidos }.map { "$name.$it (la skill lee ${leidos.sorted()})" }
         }
         assertTrue(
             "Parámetros que el modelo enviaría y la skill descarta: $huerfanos. Un nombre equivocado no " +
@@ -82,62 +101,142 @@ class GroqToolCatalogParityTest {
     }
 
     @Test
+    fun `todo parametro que la skill lee esta publicado`() {
+        val invisibles = publishedNames().flatMap { name ->
+            val leidos = reads(name)
+            val publicados = props(name)
+            leidos.filter { it !in publicados }.map { "$name.$it" }
+        }
+        assertTrue(
+            "Manos reales que el modelo no puede usar: $invisibles. Si la skill lee un argumento, el " +
+                "prompt tiene que declararlo; si no debe usarlo, borre la lectura en la skill. " +
+                "Sobre b26e073 esta guarda habría cazado phone_number, navigation_app y los 15 " +
+                "parámetros de perfil que dejaban has_explicit_consent inalcanzable.",
+            invisibles.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `toda skill registrada se publica o se excluye con razon`() {
+        val registradas = declared.filter { it.registered }.map { it.name }.toSet()
+        val sinDecidir = registradas - publishedNames().toSet() - excluidas.keys
+        assertTrue(
+            "Skills registradas que no están en el catálogo ni en la lista de excluidas: $sinDecidir. " +
+                "Añádelas a `specs` o decláralas en `excluidas` con su motivo.",
+            sinDecidir.isEmpty(),
+        )
+        val publicadasSinSkill = publishedNames().filter { n -> declared.none { it.name == n && it.registered } }
+        assertTrue(
+            "El catálogo anuncia herramientas cuya skill no está registrada: $publicadasSinSkill",
+            publicadasSinSkill.isEmpty(),
+        )
+        val excluidasPublicadas = publishedNames().filter { it in excluidas }
+        assertTrue(
+            "Herramientas declaradas como excluidas pero publicadas igual: $excluidasPublicadas. Si la " +
+                "exclusión ya no tiene sentido, borrá la entrada de `excluidas` con su razón; si sigue " +
+                "teniendo, no se publica.",
+            excluidasPublicadas.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `las acciones con default silencioso siguen siendo obligatorias`() {
+        // `args["action"] ?: "set"` en ReminderSkill y `?: "status"` en PhoneCallSkill no son un
+        // default inocente: si el modelo omite action, Fifo crea un recordatorio que nadie pidió.
+        val exigidas = mapOf("set_reminder" to "action", "manage_phone_call" to "action", "control_device_hardware" to "feature")
+        val flojas = exigidas.filterKeys { !required(it).contains(exigidas.getValue(it)) }.keys
+        assertTrue(
+            "Sin `required` el modelo puede omitir la acción y la skill cae a su default: $flojas. " +
+                "El required vive ahora en el parameterSchemaJson de cada skill.",
+            flojas.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `toda pista del catalogo nombra un parametro real`() {
+        val catalog = GroqToolCatalog()
+        val muertas = catalog.publishedNames().flatMap { name ->
+            catalog.hintsFor(name).keys.filter { it !in props(name) }.map { "$name.$it" }
+        }
+        assertTrue(
+            "Pistas escritas para parámetros que no existen: $muertas. Se ignoran al publicar, así que " +
+                "son texto muerto que engaña a quien lea el catálogo.",
+            muertas.isEmpty(),
+        )
+    }
+
+    @Test
     fun `todo required esta declarado como propiedad`() {
-        val roto = advertisedNames().flatMap { name ->
-            (advertisedRequired(name) - advertisedProps(name)).map { "$name.required=$it" }
+        val roto = publishedNames().flatMap { name ->
+            (required(name) - props(name)).map { "$name.required=$it" }
         }
         assertTrue("Entradas `required` que no están en properties: $roto", roto.isEmpty())
     }
 
     @Test
     fun `la linterna se anuncia con los nombres que la skill lee`() {
-        val props = advertisedProps("control_device_hardware")
-        assertEquals("control_device_hardware debe publicar feature y state", setOf("feature", "state"), props)
-        val desc = tool("control_device_hardware")!!.get("description").asString
+        assertEquals(
+            "control_device_hardware debe publicar exactamente lo que PhoneDeviceControlSkill lee",
+            setOf("feature", "state"),
+            props("control_device_hardware"),
+        )
+        val desc = function("control_device_hardware")!!.get("description").asString
         assertTrue(
             "La descripción debe dejar claro que la única luz de Fifo es la linterna del teléfono: $desc",
             desc.contains("linterna") && desc.contains("única luz"),
+        )
+        assertTrue(
+            "El enum de feature tiene que venir del schema de la skill: " + enums("control_device_hardware", "feature"),
+            enums("control_device_hardware", "feature").containsAll(setOf("flashlight", "volume", "battery", "time")),
+        )
+    }
+
+    @Test
+    fun `las acciones de llamada anunciadas son las que la skill atiende`() {
+        val desc = function("manage_phone_call")!!.get("description").asString
+        val atendida = setOf("call", "answer", "hangup", "status")
+        for (inventada in listOf("make_call", "end_call")) {
+            assertFalse(
+                "manage_phone_call sigue prometiendo $inventada, que PhoneCallSkill no atiende y termina en " +
+                    "la locución «No pude determinar la acción de llamada solicitada»: $desc",
+                desc.contains(inventada),
+            )
+        }
+        assertTrue("La descripción debe nombrar las acciones reales $atendida: $desc", desc.contains("answer"))
+        assertEquals(
+            "El enum de action sale del schema de PhoneCallSkill",
+            atendida,
+            enums("manage_phone_call", "action"),
+        )
+        assertTrue("phone_number tiene que seguir publicado", props("manage_phone_call").contains("phone_number"))
+    }
+
+    @Test
+    fun `el consentimento de publicar esta al alcance del modelo`() {
+        assertTrue(
+            "ProfileDatabaseSkill exige has_explicit_consent para temas sensibles; si no se publica, la " +
+                "puerta es inalcanzable y Fifo niega lo que la persona acaba de autorizar.",
+            props("update_profile_and_tastes").contains("has_explicit_consent"),
+        )
+        assertTrue(
+            "La pista de consentimiento tiene que decir que lo dio la persona en voz alta",
+            GroqToolCatalog().hintsFor("update_profile_and_tastes")["has_explicit_consent"]?.contains("voz alta") == true,
         )
     }
 
     @Test
     fun `Fifo no promete un SMS que no puede mandar`() {
-        val catalogo = GroqToolCatalog().getCompactToolsJson()
-        val prompt = sourceOf("network/GroqDialogClient.kt")
+        val catalogo = GroqToolCatalog().getCompactToolsJson(SkillSchemasFromSource.skills())
+        val prompt = SkillSchemasFromSource.sourceOf("network/GroqDialogClient.kt")
         assertFalse("El catálogo volvió a publicar SMS: $catalogo", catalogo.contains("sms", ignoreCase = true))
         assertFalse("El prompt volvió a ofrecer SMS", prompt.contains("SMS"))
-        val sinMano = skillSources().none { it.readText().contains("SmsManager") }
+        val sinMano = SkillSchemasFromSource.skillDir()
+            .listFiles { f: java.io.File -> f.extension == "kt" }!!
+            .none { it.readText().contains("SmsManager") }
         assertTrue(
             "Si aparece un SmsManager real, esta guarda hay que reemplazarla por la herramienta que lo use; " +
                 "mientras no exista, anunciar SMS hace que Fifo prometa un envío imposible.",
             sinMano,
-        )
-    }
-
-    // ── lectura de fuentes ─────────────────────────────────────────────────
-
-    private fun skillSources(): List<File> {
-        val dir = File(sourceRoot(), "skills")
-        assertTrue("No hay fuentes de skills en ${dir.path}: la paridad no se puede medir.", dir.isDirectory)
-        return dir.listFiles { f: File -> f.extension == "kt" }?.toList() ?: emptyList()
-    }
-
-    private fun sourceOf(relative: String): String = File(sourceRoot(), relative).readText()
-
-    private fun sourceRoot(): File {
-        val tail = "src/main/java/com/fifo/voicepipeline"
-        val override = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")
-        val workingDir = System.getProperty("user.dir") ?: "."
-        val candidates = buildList {
-            if (override != null) add(File(override, tail))
-            var dir: File? = File(workingDir).absoluteFile
-            while (dir != null) {
-                add(File(dir, tail))
-                dir = dir.parentFile
-            }
-        }
-        return candidates.firstOrNull { it.isDirectory } ?: throw IllegalStateException(
-            "No se encontró $tail desde $workingDir. Fija -Dfifo.source.root o FIFO_SOURCE_ROOT.",
         )
     }
 }

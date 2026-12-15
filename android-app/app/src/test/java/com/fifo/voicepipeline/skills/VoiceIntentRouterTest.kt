@@ -269,7 +269,7 @@ class VoiceIntentRouterTest {
 
     @Test
     fun testGroqToolCatalogProducesValidCompactJson() {
-        val jsonStr = catalog.getCompactToolsJson()
+        val jsonStr = catalog.getCompactToolsJson(SkillSchemasFromSource.skills())
         assertNotNull("JSON no debe ser nulo", jsonStr)
         assertTrue("JSON debe tener contenido", jsonStr.isNotBlank())
 

@@ -52,7 +52,8 @@ class ReminderSkill(
                 "enum": ["medication", "family", "hobby", "health", "sport"],
                 "description": "Categoría temática del recordatorio ('medication', 'family', 'sport', 'health', 'hobby')"
             }
-        }
+        },
+        "required": ["action"]
     }
     """.trimIndent()
 
