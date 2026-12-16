@@ -54,6 +54,17 @@ class DialogFailureTypingTest {
     }
 
     @Test
+    fun `sin clave la reanudacion tambien llega como estado`() = runTest {
+        val turn = clientWithoutKey().generateNaturalResumption("Había una vez un pueblo muy hermoso.")
+        assertTrue(
+            "La reanudación sin modelo volvió a entregar una frase armada, así el llamador no " +
+                "puede retomar la frase interrumpida. Resultado: $turn",
+            turn is DialogTurn.Unavailable,
+        )
+        assertEquals(DialogTurn.Reason.NO_API_KEY, (turn as DialogTurn.Unavailable).reason)
+    }
+
+    @Test
     fun `un turno sin salida no deja la pregunta huérfana en el historial`() = runTest {
         val client = clientWithoutKey()
         client.chat("Fifo, ¿qué hora es?")

@@ -15,7 +15,9 @@ Estas reglas son invariantes de Fifo. Si un cambio las rompe, el cambio está ma
 - **El fast-path solo hace acciones mecánicas:** contestar/colgar, linterna, volumen, batería, hora y cancelar una ruta. Las consultas informativas —ubicación (“¿dónde estoy?”), orientación activa (“¿dónde voy?”, “¿cuánto falta?”, “me desvié”) y cualquier pregunta conversacional o de memoria— retornan `null` y las redacta el LLM.
 - **No agregues generadores de frases.** Si necesitas contexto nuevo, agrégalo al prompt (`buildSystemPromptContext()`, `ConversationContext`) o a `SkillResult.data`; no agregues métodos que devuelvan una oración armada para hablar.
 - **`spokenFeedback` es payload, no respuesta.** El LLM lo recibe como dato y solo se locuta cuando la acción la ejecuta el fast-path o como fallback de error.
-- **Pruebas de verdad:** `VoiceIntentRouterTest` verifica que ubicación y orientación activa se delegan al LLM.
+- **Un solo camino de habla en el facade.** `speakModelComposed` compone con el modelo, anota el turno y locuta; el facade no lee `Calendar` ni elige frases al azar. Las dos locuciones literales del anuncio de timbrado quedan fijas **por contrato**: su texto exacto es lo que `UtterancePolicy.isExplicitCallCommand` descarta para que un eco no conteste (ADR-0042, #46 4a).
+- **La reanudación de una locución interrumpida entrega `DialogTurn`, no una oración.** `SpeechCognitionAdapter.generateNaturalResumption` devuelve estado tipado y el llamador resuelve: sin modelo se retoma la frase que quedó a medias, nunca un conector elegido entre cinco (#46 4b).
+- **Pruebas de verdad:** `VoiceIntentRouterTest` verifica que ubicación y orientación activa se delegan al LLM; `NoFabricatedContentContractTest` y `DialogFailureTypingTest` vetan la frase armada que vuelve sin testigo.
 
 ## Estado del usuario, composición y contexto
 

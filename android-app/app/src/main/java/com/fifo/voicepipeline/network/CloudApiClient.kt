@@ -159,7 +159,7 @@ class CloudApiClient(
     //  5. CONTRATO DE DIÁLOGO / STREAMING
     // ═════════════════════════════════════════════════
 
-    override suspend fun generateNaturalResumption(interruptedSentence: String): String =
+    override suspend fun generateNaturalResumption(interruptedSentence: String): DialogTurn =
         dialog.generateNaturalResumption(interruptedSentence)
 
     suspend fun testConnection(overrideKey: String? = null): Pair<Boolean, String> =

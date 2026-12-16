@@ -1,6 +1,7 @@
 package com.fifo.voicepipeline.pipeline.session
 
 import com.fifo.voicepipeline.audio.VadProcessor
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.pipeline.PipelineState
 import com.fifo.voicepipeline.telephony.CallPhase
 import com.fifo.voicepipeline.telephony.CallSnapshot
@@ -229,6 +230,33 @@ class VoiceSessionTest {
         assertEquals(1, inMemoryCognition.resumptionRequests.size)
         assertTrue(inMemoryCognition.resumptionRequests.first().contains("Había una vez"))
         assertEquals("Como te decía antes de la pausa, aquel pueblo era muy hermoso.", voiceSession.aiResponse.value)
+    }
+
+    @Test
+    fun testVoiceSession_resumptionWithoutModelRestatesTheInterruptedSentence() = runTest(testDispatcher) {
+        voiceSession.speakResponse("Había una vez un pueblo muy hermoso en el sur de Chile...")
+        testDispatcher.scheduler.runCurrent()
+
+        turnOrchestrator.onBargeInTriggered()
+        testDispatcher.scheduler.runCurrent()
+
+        // Sin clave y sin red: la costura no puede redactar la reanudación.
+        inMemoryCognition.resumptionFailureToReturn =
+            DialogTurn.Unavailable(DialogTurn.Reason.NO_API_KEY)
+
+        voiceSession.processUserUtterance("Fifo")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, inMemoryCognition.resumptionRequests.size)
+        val resumed = voiceSession.aiResponse.value
+        assertTrue(
+            "Sin modelo se esperaba retomar la frase que quedó a medias, se obtuvo: $resumed",
+            resumed.contains("Había una vez"),
+        )
+        assertFalse(
+            "La reanudación sin modelo volvió a un conector escrito a mano: $resumed",
+            resumed.contains("Como te estaba diciendo"),
+        )
     }
 
     @Test

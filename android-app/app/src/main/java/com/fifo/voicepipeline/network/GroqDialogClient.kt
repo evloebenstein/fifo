@@ -544,59 +544,67 @@ REGLAS:
         }
     }
 
-    suspend fun generateNaturalResumption(interruptedSentence: String): String {
+    /**
+     * Redacta la reanudación de una locución interrumpida (#46 unidad 4b).
+     *
+     * Entrega el turno tipado, no una oración: antes, cuando no había clave o la red
+     * fallaba, devolvía una de cinco frases escritas a mano elegidas al azar. Eso es
+     * habla estática justo en el caso que la regla 1 no autoriza —la reanudación no
+     * pregunta nada— y contradecía el propio contrato del llamador, que reanuda con la
+     * frase interrumpida cuando el modelo no redacta.
+     */
+    suspend fun generateNaturalResumption(interruptedSentence: String): DialogTurn {
         val apiKey = apiKeyProvider()
-        if (apiKey.isNotBlank()) {
-            try {
-                val prompt = """Eres Fifo, asistente afectuoso. Estabas diciendo esto en voz alta:
+        if (apiKey.isBlank()) return DialogTurn.Unavailable(DialogTurn.Reason.NO_API_KEY)
+        return try {
+            val prompt = """Eres Fifo, asistente afectuoso. Estabas diciendo esto en voz alta:
 "$interruptedSentence"
 El usuario te interrumpió diciendo "Fifo", te callaste de inmediato para escucharle con atención, pero él no dijo nada más (se quedó en silencio).
 Reanuda el habla de manera muy natural, espontánea y cálida (por ejemplo notando amablemente que parecía querer decir algo o preguntar, y retomando tu idea donde quedó).
 Genera ÚNICAMENTE 1 oración concisa para hablar en voz alta por voz, sin introducciones ni comillas ni formato."""
 
-                val jsonBody = """
-                {
-                    "model": "$PRIMARY_MODEL",
-                    "messages": [
-                        {"role": "system", "content": "Eres un asistente de voz humano y espontáneo. Responde solo el texto a decir."},
-                        {"role": "user", "content": ${gson.toJson(prompt)}}
-                    ],
-                    "max_tokens": 80,
-                    "temperature": 0.7
-                }
-                """.trimIndent()
-
-                val request = Request.Builder()
-                    .url(GROQ_CHAT_URL)
-                    .header("Authorization", "Bearer $apiKey")
-                    .header("Content-Type", "application/json")
-                    .post(jsonBody.toRequestBody("application/json".toMediaType()))
-                    .build()
-
-                val response = fifoHttpClient.newCall(request).executeSuspend()
-                val body = response.body?.string() ?: ""
-                if (response.isSuccessful && body.isNotBlank()) {
-                    val root = JsonParser.parseString(body).asJsonObject
-                    val text = root.getAsJsonArray("choices")?.get(0)?.asJsonObject
-                        ?.getAsJsonObject("message")?.get("content")?.asString?.trim() ?: ""
-                    if (text.isNotBlank()) {
-                        return com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(text)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error generando reanudación natural con LLM: ${e.message}")
+            val jsonBody = """
+            {
+                "model": "$PRIMARY_MODEL",
+                "messages": [
+                    {"role": "system", "content": "Eres un asistente de voz humano y espontáneo. Responde solo el texto a decir."},
+                    {"role": "user", "content": ${gson.toJson(prompt)}}
+                ],
+                "max_tokens": 80,
+                "temperature": 0.7
             }
-        }
+            """.trimIndent()
 
-        // Generador dinámico conversacional de respaldo con conectores naturales en español
-        val connectors = listOf(
-            "Vi que quería decir algo... Pero bueno, como le decía: $interruptedSentence",
-            "Pensé que me iba a comentar algo. En todo caso, como le iba diciendo: $interruptedSentence",
-            "Creí que tenía una duda... Bueno, como le estaba comentando: $interruptedSentence",
-            "Sentí que iba a decirme algo, no se preocupe... Como le decía: $interruptedSentence",
-            "Ah, creí que me quería preguntar algo. De todos modos, continuando con lo que le decía: $interruptedSentence"
-        )
-        return connectors.random()
+            val request = Request.Builder()
+                .url(GROQ_CHAT_URL)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .post(jsonBody.toRequestBody("application/json".toMediaType()))
+                .build()
+
+            val response = fifoHttpClient.newCall(request).executeSuspend()
+            val body = response.body?.string() ?: ""
+            if (response.code == 429) {
+                DialogTurn.Unavailable(DialogTurn.Reason.RATE_LIMITED)
+            } else if (response.isSuccessful && body.isNotBlank()) {
+                val root = JsonParser.parseString(body).asJsonObject
+                val text = root.getAsJsonArray("choices")?.get(0)?.asJsonObject
+                    ?.getAsJsonObject("message")?.get("content")?.asString?.trim() ?: ""
+                val cleaned = com.fifo.voicepipeline.audio.TextSanitizer.cleanForSpeech(text)
+                if (cleaned.isBlank()) {
+                    DialogTurn.Unavailable(DialogTurn.Reason.EMPTY_RESPONSE)
+                } else {
+                    DialogTurn.Spoken(cleaned)
+                }
+            } else {
+                DialogTurn.Unavailable(DialogTurn.Reason.SERVICE_ERROR)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Error generando reanudación natural con LLM: ${e.message}")
+            DialogTurn.Unavailable(DialogTurn.Reason.NETWORK)
+        }
     }
 
     suspend fun testConnection(overrideKey: String? = null): Pair<Boolean, String> {

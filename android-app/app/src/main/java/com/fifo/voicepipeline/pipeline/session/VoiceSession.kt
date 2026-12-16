@@ -271,6 +271,20 @@ class VoiceSession(
     }
 
     /**
+     * Reanuda la locución que quedó a medias (#46 unidad 4b).
+     *
+     * Si el modelo redacta, se le escucha. Si no hay modelo, se retoma la frase
+     * interrumpida tal cual: la persona ya sabe de qué se hablaba y una frase de
+     * relleno sería habla estática en el único caso que la regla 1 no autoriza.
+     */
+    private suspend fun resumeInterruptedSpeech(interrupted: String): String {
+        return when (val turn = speechCognition.generateNaturalResumption(interrupted)) {
+            is DialogTurn.Spoken -> turn.text
+            is DialogTurn.Unavailable -> interrupted
+        }
+    }
+
+    /**
      * Procesa audio completo de usuario (ej. delimitado por VAD).
      */
     fun processUserAudio(wavData: ByteArray) {
@@ -304,7 +318,7 @@ class VoiceSession(
                         val interrupted = turnOrchestrator.interruptedSpokenSentence
                         if (!interrupted.isNullOrBlank()) {
                             _statusMessage.value = "Reanudando..."
-                            val resumption = speechCognition.generateNaturalResumption(interrupted)
+                            val resumption = resumeInterruptedSpeech(interrupted)
                             turnOrchestrator.clearBargeInResolution()
                             speakResponse(resumption)
                             return@launch
@@ -449,7 +463,7 @@ class VoiceSession(
                 val interrupted = turnOrchestrator.interruptedSpokenSentence
                 if (!interrupted.isNullOrBlank()) {
                     _statusMessage.value = "Reanudando..."
-                    val resumption = speechCognition.generateNaturalResumption(interrupted)
+                    val resumption = resumeInterruptedSpeech(interrupted)
                     turnOrchestrator.clearBargeInResolution()
                     speakResponse(resumption)
                     return@launch
