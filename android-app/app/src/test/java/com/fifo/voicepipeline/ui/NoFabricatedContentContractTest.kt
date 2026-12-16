@@ -801,6 +801,13 @@ class NoFabricatedContentContractTest {
             "El facade volvió a locutar una frase de relleno al reanudar: $literales",
             literales.isEmpty(),
         )
+        assertTrue(
+            "`VoiceSession` se construye por defecto con `InMemorySpeechCognitionAdapter`, que habla " +
+                "frases de fixture. La única construcción de producción (`VoiceSessionPipeline`) tiene " +
+                "que inyectar el cliente real; si alguna vez se omite el argumento, la reanudación " +
+                "dejaría de venir del modelo sin que nada se ponga rojo.",
+            codeLines("pipeline/session/VoiceSessionPipeline.kt").any { it.contains("speechCognition = cloudClient") },
+        )
     }
 
     private fun readSource(relative: String): String {
