@@ -708,6 +708,108 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * La reanudación de una locución interrumpida pedía un `String`, así que el cliente
+     * tenía que inventar algo cuando no había clave o la red caía: cinco conectores
+     * escritos a mano de los que se escogía uno al azar. Con el turno tipado el fallo
+     * viaja como estado y el llamador decide (#46 unidad 4b).
+     */
+    @Test
+    fun `La reanudacion de una locucion interrumpida entrega el turno tipado`() {
+        val carriers = listOf(
+            "pipeline/session/SpeechCognitionSeam.kt",
+            "network/GroqDialogClient.kt",
+            "network/CloudApiClient.kt",
+        )
+        val sinTipo = carriers.flatMap { source ->
+            codeLines(source)
+                .filter { it.contains("fun generateNaturalResumption(") && !it.contains("): DialogTurn") }
+                .map { "$source → $it" }
+        }
+        assertTrue(
+            "Alguien devolvió la reanudación a `String`: $sinTipo. La costura entrega `DialogTurn` " +
+                "para que el llamador resuelva el fallo; un `String` obliga a inventar una frase " +
+                "cuando no hay modelo (issue #46).",
+            sinTipo.isEmpty(),
+        )
+        assertEquals(
+            "Se esperaban las dos declaraciones de la costura (interfaz y adaptadores) en el mismo fuente.",
+            3,
+            codeLines("pipeline/session/SpeechCognitionSeam.kt")
+                .count { it.contains("fun generateNaturalResumption(") },
+        )
+    }
+
+    @Test
+    fun `El cliente de dialogo no vuelve a elegir un conector al azar`() {
+        val client = codeLines("network/GroqDialogClient.kt")
+        val azar = client.filter { it.contains(".random()") || it.contains(".shuffled(") }
+        assertTrue(
+            "El cliente volvió a resolver una duda de habla con azar: $azar. Un conector elegido al " +
+                "azar no depende de nada que la persona haya dicho, así que no es una respuesta (issue #46).",
+            azar.isEmpty(),
+        )
+        val stems = listOf(
+            "Vi que quería decir algo",
+            "Pensé que me iba a comentar",
+            "Creí que tenía una duda",
+            "Sentí que iba a decirme",
+            "creí que me quería preguntar",
+        )
+        val conectores = client.mapIndexedNotNull { index, line ->
+            if (stems.any { line.contains(it) }) "${index + 1}: $line" else null
+        }
+        assertTrue(
+            "Volvió una familia de conectores armados a mano: $conectores. Sin modelo se retoma la " +
+                "frase interrumpida, no se disfraza el hueco con una de cinco (issue #46).",
+            conectores.isEmpty(),
+        )
+    }
+
+    /**
+     * El fallback de la reanudación no es una oración de relleno sino el hecho: la frase
+     * que quedó a medias. Vive en un solo helper por camino; dos llamadores resolviendo
+     * el turno por su cuenta es como vuelve la frase armada.
+     */
+    @Test
+    fun `Sin modelo la reanudacion retoma la frase que quedo a medias`() {
+        val session = codeLines("pipeline/session/VoiceSession.kt")
+        val sites = session.filter { it.contains("generateNaturalResumption(") }
+        assertEquals(
+            "Un llamador volvió a pedir la reanudación cruda a la costura y hablaría el texto sin " +
+                "resolver el fallo: $sites. La costura se llama desde un solo helper.",
+            1,
+            sites.size,
+        )
+        val helper = session
+            .dropWhile { !it.startsWith("private suspend fun resumeInterruptedSpeech(") }
+            .take(12)
+        assertTrue(
+            "La sesión dejó de retomar la frase interrumpida cuando el modelo no está: $helper",
+            helper.any { it.contains("is DialogTurn.Unavailable -> interrupted") },
+        )
+        val facade = codeLines("pipeline/VoicePipelineManager.kt")
+        val block = facade
+            .dropWhile { !it.startsWith("private fun resumeInterruptedSpeechNaturally(") }
+            .take(30)
+        assertTrue(
+            "El facade dejó de resolver el turno tipado al reanudar: $block",
+            block.any { it.contains("is DialogTurn.Unavailable -> sentenceToResume") },
+        )
+        val literales = block.filter { it.contains(Regex("speakResponseChunk\\(\\s*\"")) }
+        assertTrue(
+            "El facade volvió a locutar una frase de relleno al reanudar: $literales",
+            literales.isEmpty(),
+        )
+        assertTrue(
+            "`VoiceSession` se construye por defecto con `InMemorySpeechCognitionAdapter`, que habla " +
+                "frases de fixture. La única construcción de producción (`VoiceSessionPipeline`) tiene " +
+                "que inyectar el cliente real; si alguna vez se omite el argumento, la reanudación " +
+                "dejaría de venir del modelo sin que nada se ponga rojo.",
+            codeLines("pipeline/session/VoiceSessionPipeline.kt").any { it.contains("speechCognition = cloudClient") },
+        )
+    }
+
     private fun readSource(relative: String): String {
         val tail = "src/main/java/com/fifo/voicepipeline/$relative"
         val override: String? = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")

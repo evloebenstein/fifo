@@ -2132,27 +2132,34 @@ class VoicePipelineManager(
     }
 
     /**
-     * Reanuda la locución interrumpida de forma 100% natural, espontánea y humana
-     * sin frases genéricas hardcodeadas, llamando al LLM (Groq).
+     * Reanuda la locución interrumpida: la redacta el LLM (Groq) y, si el modelo no
+     * está disponible, retoma la frase que quedó a medias (#46 unidad 4b).
      */
     private fun resumeInterruptedSpeechNaturally(sentenceToResume: String) {
         scope.launch {
-            try {
-                _state.value = PipelineState.PROCESSING
-                _statusMessage.value = "Retomando..."
-                updateEspDisplay(state = "PENSANDO")
+            _state.value = PipelineState.PROCESSING
+            _statusMessage.value = "Retomando..."
+            updateEspDisplay(state = "PENSANDO")
 
-                val naturalSpeech = cloudClient.generateNaturalResumption(sentenceToResume)
-                val cleanSpeech = TextSanitizer.cleanForSpeech(naturalSpeech)
-
-                _aiResponse.value = cleanSpeech
-                _statusMessage.value = "Continuando..."
-                speakResponseChunk(cleanSpeech)
-                resetAutoSleepTimer()
+            val turn = try {
+                cloudClient.generateNaturalResumption(sentenceToResume)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error reanudando habla natural: ${e.message}", e)
-                speakResponseChunk(sentenceToResume)
+                DialogTurn.Unavailable(DialogTurn.Reason.NETWORK)
             }
+            val cleanSpeech = TextSanitizer.cleanForSpeech(
+                when (turn) {
+                    is DialogTurn.Spoken -> turn.text
+                    is DialogTurn.Unavailable -> sentenceToResume
+                }
+            )
+
+            _aiResponse.value = cleanSpeech
+            _statusMessage.value = "Continuando..."
+            speakResponseChunk(cleanSpeech)
+            resetAutoSleepTimer()
         }
     }
 

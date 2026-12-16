@@ -69,7 +69,15 @@ interface SpeechCognitionAdapter {
         speaker: SpeakerIdentity? = null
     ): DialogTurn
 
-    suspend fun generateNaturalResumption(interruptedSentence: String): String
+    /**
+     * Redacta la reanudación de una locución interrumpida (#46 unidad 4b).
+     *
+     * Entrega [DialogTurn], no una oración: cuando el modelo no responde, el llamador
+     * reanuda con la frase interrumpida. Una implementación que devolviera `String`
+     * tendría que inventar una frase para el caso de fallo, que es justo lo que la
+     * regla 1 de #46 prohíbe.
+     */
+    suspend fun generateNaturalResumption(interruptedSentence: String): DialogTurn
 
     /**
      * Genera una respuesta breve que reconoce el error del turno anterior y
@@ -117,7 +125,7 @@ class GroqSpeechCognitionAdapter(
         return delegate.generateDialogTurn(userQuery, skillRegistry, speaker)
     }
 
-    override suspend fun generateNaturalResumption(interruptedSentence: String): String {
+    override suspend fun generateNaturalResumption(interruptedSentence: String): DialogTurn {
         return delegate.generateNaturalResumption(interruptedSentence)
     }
 
@@ -140,6 +148,7 @@ class InMemorySpeechCognitionAdapter : SpeechCognitionAdapter {
     var transcriptionToReturn: String = "Fifo ¿cómo estás?"
     var responseToReturn: String = "Hola, estoy muy bien, gracias por preguntar."
     var resumptionToReturn: String = "Como te estaba diciendo, podemos continuar."
+    var resumptionFailureToReturn: DialogTurn.Unavailable? = null
     var repairResponseToReturn: String = "Tienes razón, me equivoqué. Gracias por corregirme."
     var failureToReturn: DialogTurn.Unavailable? = null
 
@@ -191,9 +200,9 @@ class InMemorySpeechCognitionAdapter : SpeechCognitionAdapter {
         return DialogTurn.Spoken(responseToReturn)
     }
 
-    override suspend fun generateNaturalResumption(interruptedSentence: String): String {
+    override suspend fun generateNaturalResumption(interruptedSentence: String): DialogTurn {
         resumptionRequests.add(interruptedSentence)
-        return resumptionToReturn
+        return resumptionFailureToReturn ?: DialogTurn.Spoken(resumptionToReturn)
     }
 
     override suspend fun generateRepairTurn(
