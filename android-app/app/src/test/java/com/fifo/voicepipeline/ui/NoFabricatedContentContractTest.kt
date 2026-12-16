@@ -568,6 +568,146 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * Unidad 4a de #46: el facade legacy dejó de componer habla.
+     *
+     * El saludo leía el reloj, miraba si había conversación y elegía una frase al azar;
+     * la despedida estaba escrita literal dos veces. Nada de eso se puede probar
+     * ejecutando: el módulo no tiene Robolectric ni Mockito y el facade necesita
+     * `Context`. La valla es entonces de forma sobre el fuente —lo que se borró no
+     * vuelve sin que algo se ponga rojo— y la única locución literal permitida es el
+     * anuncio de timbrado, cuyo texto exacto es el contrato del escudo de eco
+     * (`UtterancePolicy.isExplicitCallCommand` descarta justo esa frase).
+     */
+    @Test
+    fun `El facade no estrena frases para locutar`() {
+        val facade = codeLines("pipeline/VoicePipelineManager.kt")
+        val canned = facade.filter {
+            it.contains(Regex("speakResponseChunk\\(\\s*\"")) && !it.contains("Le está llamando")
+        }
+        assertTrue(
+            "El facade volvió a locutar una frase armada: $canned. El saludo y la despedida " +
+                "los redacta el modelo, que ya recibe la hora, el período y si la conversación " +
+                "sigue abierta; sin modelo habla el fallback tipado de `DialogTurn.Unavailable` (issue #46).",
+            canned.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `El facade no vuelve a leer el reloj ni a elegir una frase al azar`() {
+        val facade = codeLines("pipeline/VoicePipelineManager.kt")
+        val temporal = facade.filter {
+            it.contains("Calendar") || it.contains("java.time.") || it.contains(".random()") || it.contains(".shuffled(")
+        }
+        assertTrue(
+            "El facade vuelve a derivar habla del reloj o del azar: $temporal. El momento del día " +
+                "entra al prompt como dato (`HORA ACTUAL`), no como una banda de horas que escoge " +
+                "una oración (issue #46).",
+            temporal.isEmpty(),
+        )
+    }
+
+    /**
+     * La decisión «esto es solo un saludo» estaba duplicada: `UtterancePolicy` tenía su
+     * lista y el facade otra de ocho entradas sin ninguna prueba. La guarda pide la
+     * autoridad y denuncia la lista, no la frase.
+     */
+    @Test
+    fun `Las palabras del saludo viven en un solo lugar`() {
+        val lexical = Regex("\"buenas noches\"|\"buenos dias\"|\"buenos días\"|\"buenas tardes\"|\"saludos\"|\"que tal\"")
+        val strays = (dialogSources + "skills/VoiceIntentRouter.kt" + "skills/FifoSkillRegistry.kt")
+            .filter { it != "pipeline/session/UtterancePolicy.kt" }
+            .flatMap { source -> codeLines(source).map { source to it } }
+            .filter { (_, line) -> lexical.containsMatchIn(line) }
+        assertTrue(
+            "Volvió una segunda lista de saludos fuera de `UtterancePolicy`: $strays. La autoridad " +
+                "léxica es una sola (ADR-0042) y el facade le pide la decisión con `isGreetingOnly`.",
+            strays.isEmpty(),
+        )
+        assertTrue(
+            "El facade dejó de pedirle el saludo a `UtterancePolicy`: volver a decidirlo acá " +
+                "significa dos listas que se desalinean en cuanto alguien agrega una forma.",
+            codeLines("pipeline/VoicePipelineManager.kt").any { it.contains("UtterancePolicy.isGreetingOnly(") },
+        )
+    }
+
+    /**
+     * Cómo se le presenta al modelo que la persona solo dijo la invocación es una regla,
+     * no una frase de cada camino. Dos copias son la receta para que legacy y `SESSION`
+     * saluden distinto por el mismo evento.
+     */
+    @Test
+    fun `La invocación suelta se presenta una sola vez`() {
+        val carriers = listOf(
+            "pipeline/session/SpeechCognitionSeam.kt",
+            "pipeline/session/VoiceSession.kt",
+            "pipeline/session/VoiceSessionPipeline.kt",
+            "pipeline/VoicePipelineManager.kt",
+            "network/GroqDialogClient.kt",
+            "network/CloudApiClient.kt",
+        )
+        val hits = carriers.flatMap { source ->
+            codeLines(source).filter { it.contains("acaba de decir") }.map { source to it }
+        }
+        assertEquals(
+            "El prompt de la invocación suelta está escrito en más de un fuente: $hits. Vive en " +
+                "`SpeechCognitionSeam.kt` y los dos caminos lo comparten con `dialogPromptFor` (issue #46).",
+            listOf("pipeline/session/SpeechCognitionSeam.kt"),
+            hits.map { it.first }.distinct(),
+        )
+        assertEquals(1, hits.size)
+        val canned = (
+            codeLines("pipeline/session/VoiceSession.kt") +
+                codeLines("pipeline/session/VoiceSessionPipeline.kt")
+            ).filter { it.contains(Regex("speakResponse\\w*\\(\\s*\"")) }
+        assertTrue(
+            "La sesión volvió a locutar una frase armada: $canned. Lo que habla lo redacta el " +
+                "modelo; el facade y la sesión solo locutan el payload del camino mecánico o el " +
+                "fallback tipado (issue #46).",
+            canned.isEmpty(),
+        )
+    }
+
+    /**
+     * La despedida se redacta y se recuerda; el router no la intercepta. Si el camino
+     * mecánico volviera a contestar «duérmete», el facade locutaría «Fifo descansando.»
+     * y el turno quedaría fuera de la ristra que se consolida al dormir.
+     */
+    @Test
+    fun `La despedida del facade la redacta el modelo sin pasar por el router`() {
+        val facade = codeLines("pipeline/VoicePipelineManager.kt")
+        val blocks = facade.indices.filter { facade[it].contains("if (isSleepCommand(") }
+        assertEquals(
+            "Se esperaban los dos bloques de descanso del facade (ruta con y sin invocación).",
+            2,
+            blocks.size,
+        )
+        for (start in blocks) {
+            val window = facade.drop(start).take(6)
+            assertTrue(
+                "El bloque de descanso dejó de hablar con el modelo: $window",
+                window.any { it.startsWith("speakModelComposed(") },
+            )
+            assertTrue(
+                "El descanso volvió a pasar por el camino mecánico, que responde con su frase " +
+                    "enlatada: $window",
+                window.none { it.contains("tryExecuteVoiceIntent(") },
+            )
+            val spoken = window.indexOfFirst { it.startsWith("speakModelComposed(") }
+            val slept = window.indexOfFirst { it.startsWith("goToSleep(") }
+            assertTrue(
+                "El facade volvió a dormir antes de hablar y la despedida se corta: $window",
+                spoken in 0 until slept,
+            )
+        }
+        val helper = facade.dropWhile { !it.startsWith("private suspend fun speakModelComposed(") }.take(30)
+        assertTrue(
+            "El turno compuesto dejó de anotarse con la frase de la persona, así que la ristra " +
+                "que consolida el sueño no vería el saludo ni la despedida: ${helper.take(30)}",
+            helper.any { it.contains("activeSessionTurns.add(userText to reply)") },
+        )
+    }
+
     private fun readSource(relative: String): String {
         val tail = "src/main/java/com/fifo/voicepipeline/$relative"
         val override: String? = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")

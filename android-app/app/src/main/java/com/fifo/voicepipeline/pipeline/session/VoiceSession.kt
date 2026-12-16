@@ -462,11 +462,7 @@ class VoiceSession(
 
             // Si el usuario únicamente pronunció la palabra de activación "Fifo" (o "Hola Fifo"),
             // enviamos una indicación al LLM para que salude de forma espontánea, cálida y no genérica.
-            val queryForLlm = if (cleanedQuery.isBlank() || cleanedQuery.equals("fifo", ignoreCase = true)) {
-                "El usuario acaba de decir 'Fifo' para iniciar una conversación."
-            } else {
-                cleanedQuery
-            }
+            val queryForLlm = dialogPromptFor(cleanedQuery)
 
             // Camino mecánico antes que la red (#46 unidad 3e). Recibe la frase cruda:
             // el localizador necesita la invocación y `extractQuery` la borra. El

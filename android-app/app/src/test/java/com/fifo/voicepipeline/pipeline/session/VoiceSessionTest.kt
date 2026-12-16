@@ -343,9 +343,50 @@ class VoiceSessionTest {
         assertEquals(0, telephony.answerInvocations)
     }
 
+    /**
+     * La invocación suelta no es una consulta vacía ni una frase armada: llega al modelo
+     * como indicación de saludo, redactada por él (#46 unidad 4a). La regla vive junto a la
+     * costura para que los dos caminos del pipeline presenten el mismo evento igual.
+     */
+    @Test
+    fun testBareWakeWordIsPresentedToTheModelAsAGreeting() = runTest(testDispatcher) {
+        voiceSession.processUserUtterance("Fifo")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(
+            "la invocación suelta debe presentarse como saludo, no como cadena vacía",
+            listOf(WAKE_ONLY_PROMPT),
+            inMemoryCognition.receivedQueries
+        )
+    }
+
+    /**
+     * «Hola Fifo» se normalize a lo mismo que «Fifo»; «Fifo buenas noches» conserva las
+     * palabras de la persona: el saludo lo redacta el modelo con esas palabras delante.
+     */
+    @Test
+    fun testGreetingWordsReachTheModelUntouched() = runTest(testDispatcher) {
+        voiceSession.processUserUtterance("Hola Fifo")
+        testDispatcher.scheduler.runCurrent()
+        voiceSession.processUserUtterance("Fifo buenas noches")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(
+            listOf(WAKE_ONLY_PROMPT, "buenas noches"),
+            inMemoryCognition.receivedQueries
+        )
+    }
+
+    /** La regla del saludo es insensible a mayúsculas y no toca una consulta real. */
+    @Test
+    fun dialogPromptForOnlyReplacesTheBareInvocation() {
+        assertEquals(WAKE_ONLY_PROMPT, dialogPromptFor("FIFO"))
+        assertEquals(WAKE_ONLY_PROMPT, dialogPromptFor("   "))
+        assertEquals("¿qué hora es?", dialogPromptFor("¿qué hora es?"))
+    }
+
     @Test
     fun testConversationContextProvider_customContextInjection() {
-
         val customProvider = object : ConversationContextProvider {
             override fun buildContextWindow(): String {
                 return "CONTEXTO FIJADO: Usuario Pedro, Ciudad Santiago, Destino activo Farmacia."
