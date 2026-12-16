@@ -5,6 +5,23 @@ import com.fifo.voicepipeline.skills.FifoSkillRegistry
 import com.fifo.voicepipeline.skills.SkillResult
 
 /**
+ * Cómo se le presenta al modelo que la persona solo dijo la invocación (#46 unidad 4a).
+ *
+ * Es una instrucción de *prompt*, no una locución: lo que Fifo dice lo redacta el
+ * modelo con la hora, el período y la conversación en curso que ya viajan en el
+ * system prompt. Vive junto a la costura porque los dos caminos del pipeline la
+ * necesitan y una frase escrita dos veces en cada camino termina divergiendo.
+ */
+internal const val WAKE_ONLY_PROMPT = "El usuario acaba de decir 'Fifo' para iniciar una conversación."
+
+/**
+ * Consulta tal como la entiende el modelo: la frase de la persona, o [WAKE_ONLY_PROMPT]
+ * si no quedó nada después de quitar la invocación.
+ */
+internal fun dialogPromptFor(query: String): String =
+    if (query.isBlank() || query.equals("fifo", ignoreCase = true)) WAKE_ONLY_PROMPT else query
+
+/**
  * Proveedor desacoplado de contexto ambiental, temporal y de memoria episódica.
  * Permite inyectar contexto enriquecido en producción o fixtures limpios en pruebas unitarias.
  */

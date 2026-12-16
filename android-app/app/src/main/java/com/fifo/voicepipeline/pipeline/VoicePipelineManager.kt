@@ -43,6 +43,9 @@ class VoicePipelineManager(
 ) {
     companion object {
         private const val TAG = "VoicePipeline"
+
+        /** Plazo del diálogo con el modelo: pasado eso, habla el fallback tipado. */
+        private const val DIALOG_TIMEOUT_MS = 20_000L
     }
 
     var groqApiKey: String = initialGroqApiKey
@@ -1234,6 +1237,9 @@ class VoicePipelineManager(
     private fun isSleepCommand(textLower: String): Boolean =
         UtterancePolicy.isSleepCommand(textLower)
 
+    /** Saludos que no piden nada ([UtterancePolicy]): la única dueña de esa lista de palabras. */
+    private fun isGreetingOnly(text: String): Boolean = UtterancePolicy.isGreetingOnly(text)
+
     /**
      * Determina si el texto transcrito es un eco de la propia voz de Fifo.
      * Nunca descarta audio si Fifo terminó y espera respuesta (follow-up o
@@ -1246,30 +1252,6 @@ class VoicePipelineManager(
             isSpeakingNow = isSpeakingNow,
             awaitingAnswer = expectFollowUpQuestion || isWaitingForBargeInFollowUp
         )
-
-    /**
-     * Genera un saludo dinámico según la hora del día y la continuidad conversacional.
-     */
-    private fun getDynamicGreeting(): String {
-        val now = java.util.Calendar.getInstance()
-        val hour = now.get(java.util.Calendar.HOUR_OF_DAY)
-        val userFirstName = appGraph.identity.userProfile.value.fullName.split(" ").firstOrNull { it.isNotBlank() } ?: ""
-        val nameClause = if (userFirstName.isNotBlank()) " $userFirstName" else ""
-        val hasSpokenRecently = activeSessionTurns.isNotEmpty() || cloudClient.hasRecentConversation()
-        return when {
-            hasSpokenRecently -> {
-                listOf(
-                    "¡Hola de nuevo$nameClause! Dígame, ¿en qué le puedo colaborar?",
-                    "Aquí estoy escuchándole con atención, cuénteme.",
-                    "Dígame$nameClause, le escucho.",
-                    "Aquí estoy a su disposición, dígame."
-                ).random()
-            }
-            hour in 6..11 -> "¡Buenos días$nameClause! Qué gusto saludarle hoy. ¿En qué le puedo colaborar?"
-            hour in 12..19 -> "¡Buenas tardes$nameClause! Aquí estoy para acompañarle. ¿En qué le puedo ayudar?"
-            else -> "¡Buenas noches$nameClause! Qué gusto acompañarle a esta hora. ¿En qué le puedo ayudar?"
-        }
-    }
 
     /**
      * Permite actualizar dinámicamente la clave para Groq LPU (Cerebro IA principal).
@@ -1424,11 +1406,13 @@ class VoicePipelineManager(
         scope.launch {
             isCurrentlyProcessing = true
             try {
-                // Verificar comandos de dormir o parar la escucha continua
+                // Verificar comandos de dormir o parar la escucha continua. La despedida la
+                // redacta el modelo —igual que en `SESSION`— y el turno queda en la ristra
+                // antes de que [goToSleep] la consolide; el facade no estrena frases.
                 if (isSleepCommand(textLower)) {
                     appGraph.listening.request(false)
                     expectFollowUpQuestion = false
-                    speakResponseChunk("Entendido. Me quedo descansando. Si me necesita, solo diga Fifo.")
+                    speakModelComposed(extractQuery(rawText))
                     goToSleep()
                     return@launch
                 }
@@ -1440,19 +1424,13 @@ class VoicePipelineManager(
                 updateEspDisplay(state = "ESCUCHANDO", transcript = "", response = "")
 
                 val query = extractQuery(rawText)
-                val qLower = query.lowercase().trim()
-                val isOnlyGreeting = query.isBlank() || query.length < 2 ||
-                        qLower in listOf(
-                            "hola", "buenas noches", "buenos días", "buenos dias",
-                            "buenas tardes", "saludos", "hola fifo", "buenas"
-                        )
-                if (isOnlyGreeting) {
+                if (isGreetingOnly(rawText)) {
                     if (isSpeakingNow || !interruptedSpokenSentence.isNullOrBlank()) {
                         handleBargeInSilenceWait(interruptedSpokenSentence ?: lastSpokenSentence)
                         return@launch
                     }
                     expectFollowUpQuestion = true
-                    speakResponseChunk(getDynamicGreeting())
+                    speakModelComposed(query)
                     return@launch
                 }
 
@@ -1684,7 +1662,7 @@ class VoicePipelineManager(
                 if (isSleepCommand(textLower)) {
                     appGraph.listening.request(false)
                     expectFollowUpQuestion = false
-                    speakResponseChunk("Entendido. Me quedo descansando. Si me necesita, solo diga Fifo.")
+                    speakModelComposed(extractQuery(transcript))
                     goToSleep()
                     return@launch
                 }
@@ -1696,19 +1674,13 @@ class VoicePipelineManager(
                 updateEspDisplay(state = "PENSANDO")
 
                 val query = extractQuery(transcript)
-                val qLower = query.lowercase().trim()
-                val isOnlyGreeting = query.isBlank() || query.length < 2 ||
-                        qLower in listOf(
-                            "hola", "buenas noches", "buenos días", "buenos dias",
-                            "buenas tardes", "saludos", "hola fifo", "buenas"
-                        )
-                if (isOnlyGreeting) {
+                if (isGreetingOnly(transcript)) {
                     if (isSpeakingRightNow || wasCapturedWhileSpeaking || !interruptedSpokenSentence.isNullOrBlank()) {
                         handleBargeInSilenceWait(interruptedSpokenSentence ?: lastSpokenSentence)
                         return@launch
                     }
                     expectFollowUpQuestion = true
-                    speakResponseChunk(getDynamicGreeting())
+                    speakModelComposed(query)
                     return@launch
                 }
 
@@ -1741,6 +1713,40 @@ class VoicePipelineManager(
     }
 
     /**
+     * Locución que redacta el modelo (#46 unidad 4a).
+     *
+     * Es el único camino por el que el facade habla una respuesta conversacional.
+     * Antes, el saludo suelto y la despedida se locutaban con frases armadas acá
+     * mismo —el facade leía el reloj y elegía al azar— mientras el prompt ya
+     * recibe la hora, el período y si la conversación sigue abierta. Ahora esos
+     * dos estados pasan por el mismo diálogo que el resto de la conversación y, si
+     * no hay modelo, habla el fallback tipado de [DialogTurn.Unavailable]. El turno
+     * se anota con la frase de la persona, así que la despedida también entra a la
+     * consolidación que hace [goToSleep].
+     */
+    private suspend fun speakModelComposed(userText: String) {
+        val prompt = dialogPromptFor(userText)
+        _state.value = PipelineState.PROCESSING
+        _statusMessage.value = "Consultando a Groq..."
+        updateEspDisplay(state = "PENSANDO", transcript = userText)
+
+        val turn = withTimeoutOrNull(DIALOG_TIMEOUT_MS) {
+            cloudClient.chat(prompt, skillRegistry)
+        } ?: DialogTurn.Unavailable(DialogTurn.Reason.TIMEOUT)
+
+        val reply = TextSanitizer.cleanForSpeech(
+            when (turn) {
+                is DialogTurn.Spoken -> turn.text
+                is DialogTurn.Unavailable -> turn.fallbackSpeech()
+            }
+        )
+        _aiResponse.value = reply
+        _statusMessage.value = "Respondiendo..."
+        activeSessionTurns.add(userText to reply)
+        speakResponseChunk(reply)
+    }
+
+    /**
      * Consulta a Groq y reproduce la respuesta mediante voz,
      * ejecutando herramientas nativas del teléfono y mutaciones de BD mediante [skillRegistry].
      */
@@ -1767,24 +1773,8 @@ class VoicePipelineManager(
             return
         }
 
-        // 2. Si no es un comando directo, consultar al cerebro de IA (Groq LPU)
-        _state.value = PipelineState.PROCESSING
-        _statusMessage.value = "Consultando a Groq..."
-        updateEspDisplay(state = "PENSANDO", transcript = query)
-
-        val turn = withTimeoutOrNull(20000L) {
-            cloudClient.chat(query, skillRegistry)
-        } ?: DialogTurn.Unavailable(DialogTurn.Reason.TIMEOUT)
-
-        val reply = when (turn) {
-            is DialogTurn.Spoken -> turn.text
-            is DialogTurn.Unavailable -> turn.fallbackSpeech()
-        }
-        val cleanReply = TextSanitizer.cleanForSpeech(reply)
-        _aiResponse.value = cleanReply
-        _statusMessage.value = "Respondiendo..."
-        activeSessionTurns.add(query to cleanReply)
-        speakResponseChunk(cleanReply)
+        // 2. Si no es un comando directo, lo redacta el cerebro de IA (Groq LPU).
+        speakModelComposed(query)
         resetAutoSleepTimer()
     }
 
