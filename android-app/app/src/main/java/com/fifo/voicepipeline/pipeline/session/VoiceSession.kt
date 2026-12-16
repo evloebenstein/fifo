@@ -434,6 +434,15 @@ class VoiceSession(
                 return@launch
             }
 
+            // En ventana de follow-up, barge-in o reparación el turno se acepta sin
+            // "Fifo", así que la transcripción sigue teniendo que traer al menos una
+            // palabra pronunciable: la misma regla estructural del camino legacy, la
+            // dueña es la política y no un glosario (#46 unidad 4c).
+            if (!UtterancePolicy.isUsableTranscript(text)) {
+                _statusMessage.value = "Sin palabras utilizables"
+                return@launch
+            }
+
             if (!turnOrchestrator.shouldProcessUtterance(text)) {
                 return@launch
             }

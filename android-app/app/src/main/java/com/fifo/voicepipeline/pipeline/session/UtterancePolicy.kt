@@ -44,7 +44,8 @@ enum class WakeResolution {
 
 /**
  * Única política léxica de Fifo (ADR-0042): invocación, extracción de la
- * consulta, saludo, silencio, sueño, eco, pregunta y control de llamada.
+ * consulta, saludo, silencio, sueño, eco, pregunta, si una transcripción
+ * alcanza para abrir turno y control de llamada.
  *
  * Es pura: no conoce Android, el estado del pipeline, el TTS ni el repositorio.
  * El estado conversacional entra como parámetro (frase hablada, follow-up
@@ -126,18 +127,41 @@ object UtterancePolicy {
     fun resolveWake(transcript: String, hasAcousticCandidate: Boolean): WakeResolution {
         if (isWakeWord(transcript)) return WakeResolution.CONFIRMED
         if (!hasAcousticCandidate) return WakeResolution.IGNORE
-        return if (hasUsableTranscript(transcript)) WakeResolution.ACOUSTIC_ONLY else WakeResolution.RETRY
+        return if (isUsableTranscript(transcript)) WakeResolution.ACOUSTIC_ONLY else WakeResolution.RETRY
     }
 
     /**
-     * Verdadero si el texto tiene al menos una palabra real (2+ letras): "sí",
-     * "ok" o "agua" sirven; ".", "…" o una vocal suelta no.
+     * Decide si una transcripción merece abrir un turno.
+     *
+     * Es **estructural, no léxica**: no hay diccionario ni lista de comandos que
+     * pueda rechazar una frase real por usar palabras que Fifo no conoce. Basta
+     * con que aparezca una palabra pronunciable —o un número, porque "5" es una
+     * respuesta válida— para que el turno siga y el modelo juzgue el sentido.
+     *
+     * Reemplaza el filtro de «coherencia en español» que vivía en `audio/` y que
+     * decidía con un glosario de 424 palabras, 49 comandos y un umbral de 0,45
+     * (ADR-0042, #46 unidad 4c). Medido sobre un corpus de 53 muestras: descartaba
+     * «ponme boleros» y retenía «Shutterstock».
      */
-    private fun hasUsableTranscript(transcript: String): Boolean {
-        val normalized = normalize(transcript)
-        if (normalized.isBlank()) return false
-        return normalized.split(" ").any { token -> token.length >= 2 && token.any(Char::isLetter) }
+    fun isUsableTranscript(text: String): Boolean =
+        normalize(text).split(" ").any { isPronounceableToken(it) }
+
+    /**
+     * Una palabra del español se pronuncia con vocales: sin ninguna, o con cuatro
+     * consonantes seguidas, el STT transcribió ruido ("Kyrkyn", "lkj hgf", "mm").
+     */
+    private fun isPronounceableToken(token: String): Boolean {
+        if (token.none { it.isLetter() }) return token.any { it.isDigit() }
+        if (token.length < 2) return false
+        if (!token.any { it in SPANISH_VOWELS }) return false
+        return !CONSONANT_RUN.containsMatchIn(token)
     }
+
+    /** Vocales tras [normalize]: los diacríticos ya se quitaron. */
+    private const val SPANISH_VOWELS = "aeiou"
+
+    /** Cuatro consonantes seguidas no existen en español. */
+    private val CONSONANT_RUN = Regex("[bcdfghjklmnpqrstvwxyz]{4,}")
 
     /**
      * Extrae la consulta eliminando la invocación y los saludos iniciales.

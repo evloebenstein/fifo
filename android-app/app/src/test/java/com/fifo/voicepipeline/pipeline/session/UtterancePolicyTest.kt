@@ -324,4 +324,58 @@ class UtterancePolicyTest {
         assertTrue(UtterancePolicy.isAskingQuestion("dime la hora"))
         assertFalse(UtterancePolicy.isWrittenAsQuestion("dime la hora"))
     }
+
+    // ── Transcripción que alcanza para un turno (#46 unidad 4c) ───────────
+
+    @Test
+    fun `la regla de usabilidad no depende del vocabulario conocido`() {
+        // Medidas contra el filtro que reemplazan: «ponme boleros» se descartaba con
+        // score 0,40 contra un glosario de ~300 palabras. Ninguna regla estructural
+        // puede rechazar una frase solo por usar palabras que Fifo no tiene.
+        val habladas = listOf(
+            "ponme boleros",
+            "conéctame al Wi-Fi",
+            "el kiosco de la esquina",
+            "¿dónde dejé mis lentes?",
+            "prende la linterna que está oscuro",
+            "Boleros",
+            "la izquierda",
+            "5",
+            "412",
+        )
+        for (text in habladas) {
+            assertTrue(
+                "`$text` dejó de ser un turno: la usabilidad tiene que ser estructural, " +
+                    "no un diccionario (issue #46).",
+                UtterancePolicy.isUsableTranscript(text),
+            )
+        }
+    }
+
+    @Test
+    fun `una transcripcion sin palabra pronunciable no abre turno`() {
+        val ruido = listOf("", "   ", "...", "…", "Kyrkyn", "qwr tzs", "lkj hgf", "zxcvbn mnbvc", "mm hmm")
+        for (text in ruido) {
+            assertFalse(
+                "`$text` volvió a abrir un turno: una palabra sin vocal no se pronuncia en español.",
+                UtterancePolicy.isUsableTranscript(text),
+            )
+        }
+    }
+
+    @Test
+    fun `una palabra ilegible dentro de una frase real no tira el turno`() {
+        // El filtro anterior descartaba la frase entera con un solo token roto
+        // (`severeGibberishCount >= 1`); acá el ruido suelto no borra la petición.
+        assertTrue(UtterancePolicy.isUsableTranscript("llámame desde el lkjhgf"))
+        assertTrue(UtterancePolicy.isUsableTranscript("¿ya llegó el bus 412?"))
+    }
+
+    @Test
+    fun `la cascada acustica usa la misma regla que el facade`() {
+        // Un candidato acústico con transcripción ilegible despierta sin abrir turno con
+        // basura. Es la misma decisión que la del gate del facade, no una segunda regla.
+        assertEquals(WakeResolution.RETRY, UtterancePolicy.resolveWake("Kyrkyn", true))
+        assertEquals(WakeResolution.ACOUSTIC_ONLY, UtterancePolicy.resolveWake("qué hora es", true))
+    }
 }

@@ -810,6 +810,136 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * `SpanishCoherenceValidator` era una segunda autoridad léxica: ~300 palabras, 44
+     * comandos, 19 patrones y cinco aclaraciones que nunca se locutaban. Medido sobre
+     * `b8277b0`: de 30 frases reales descartaba «ponme boleros» (score 0,40) y de 11
+     * muestras de ruido retenía «Shutterstock». La regla que queda es estructural y
+     * vive en `UtterancePolicy` (#46 unidad 4c).
+     */
+    @Test
+    fun `SpanishCoherenceValidator no vuelve a ser una segunda autoridad lexica`() {
+        val root = sourceRoot()
+            ?: throw IllegalStateException(
+                "No se localizó el fuente de la app; fije -Dfifo.source.root o FIFO_SOURCE_ROOT.",
+            )
+        val fuentes = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        val identificacion = listOf(
+            "SpanishCoherenceValidator",
+            "SPANISH_CORE_LEXICON",
+            "SHORT_VALID_COMMANDS",
+            "CLARIFICATION_RESPONSES",
+            "followUpAffirmations",
+            "ILLEGAL_PATTERNS",
+            ".isCoherent",
+        )
+        val familias = listOf(
+            "no le alcancé a entender",
+            "no le escuché bien",
+            "no alcancé a comprender",
+            "no alcancé a captar",
+            "se escuchó un poco confuso",
+        )
+        val restos = fuentes.flatMap { file ->
+            val nombre = file.relativeTo(root).path.replace('\\', '/')
+            file.readText().lines().mapIndexedNotNull { index, line ->
+                val golpe = (identificacion + familias).firstOrNull { line.contains(it) }
+                if (golpe != null) "$nombre:${index + 1} → ${line.trim()}" else null
+            } + if (nombre == "audio/SpanishCoherenceValidator.kt") listOf("$nombre (el archivo volvió)") else emptyList()
+        }
+        assertTrue(
+            "Volvió una segunda autoridad léxica sobre el habla: $restos. Quién abre un turno " +
+                "lo decide UtterancePolicy, y si hace falta aclarar algo lo redacta el modelo " +
+                "(issue #46, regla 1).",
+            restos.isEmpty(),
+        )
+    }
+
+    /**
+     * La decisión de usabilidad tiene una sola dueña y es estructural: si `isUsableTranscript`
+     * vuelve a necesitar una lista de palabras, deja de ser estructural y vuelve a rechazar
+     * habla real por vocabulario desconocido.
+     */
+    @Test
+    fun `la regla de usabilidad es estructural y no tiene diccionario`() {
+        val policy = codeLines("pipeline/session/UtterancePolicy.kt")
+        val inicio = policy.indexOfFirst { it.startsWith("fun isUsableTranscript(") }
+        val fin = policy.indexOfFirst { it.startsWith("private const val SPANISH_VOWELS") }
+        assertTrue(
+            "Se perdió la regla de usabilidad en la política léxica (inicio=$inicio, fin=$fin).",
+            inicio >= 0 && fin > inicio,
+        )
+        val bloque = policy.subList(inicio, fin)
+        val literales = bloque
+            .flatMap { Regex("\"([^\"]*)\"").findAll(it) }
+            .map { it.groupValues[1] }
+            .toList()
+        assertEquals(
+            "La regla de usabilidad volvió a apoyarse en palabras escritas a mano: $literales. Solo " +
+                "puede apoyarse en la estructura de la palabra; el sentido lo juzga el modelo.",
+            listOf(" "),
+            literales,
+        )
+    }
+
+    /** Los dos caminos consultan la misma regla; un resolver inline en cada llamador es como renace la lista. */
+    @Test
+    fun `los dos caminos delegan la usabilidad en la politica lexica`() {
+        val facade = codeLines("pipeline/VoicePipelineManager.kt")
+        assertTrue(
+            "El facade dejó de delegar la usabilidad en `UtterancePolicy`: " +
+                facade.filter { it.contains("isUsableTranscript") },
+            facade.any { it == "private fun isUsableTranscript(text: String): Boolean = UtterancePolicy.isUsableTranscript(text)" },
+        )
+        assertEquals(
+            "Se esperaban los dos sitios del facade (texto y audio) consultando la misma regla.",
+            2,
+            facade.count { it.contains("if (!isUsableTranscript(") },
+        )
+        assertTrue(
+            "La ventana de follow-up del camino `SESSION` dejó de filtrar transcripciones ilegibles; " +
+                "sin \"Fifo\" obligatorio, ese era el único candado contra el murmullo.",
+            codeLines("pipeline/session/VoiceSession.kt")
+                .any { it.contains("if (!UtterancePolicy.isUsableTranscript(text))") },
+        )
+    }
+
+    /**
+     * Borrar el glosario no borra la promesa. Decidir si un audio tiene sentido —idioma,
+     * coherencia, si es una pregunta de verdad— no se hace con listas de palabras: lo
+     * juzga el modelo y lo redacta él (#46 unidad 4c).
+     */
+    @Test
+    fun `el sentido de un audio dudoso lo juzga el modelo`() {
+        val prompt = codeLines("network/GroqDialogClient.kt")
+        val regla = prompt.filter { it.contains("AUDIO DUDOSO") }
+        assertTrue(
+            "El prompt dejó de encargarle al modelo el juicio sobre un audio dudoso. Sin el " +
+                "glosario borrado, la regla estructural solo ve palabras ilegibles; el idioma y " +
+                "el sentido los decide el modelo (issue #46).",
+            regla.isNotEmpty(),
+        )
+        val dictado = prompt.filter { Regex("AUDIO DUDOSO.*\"[^\"]{15,}\"").containsMatchIn(it) }
+        assertTrue(
+            "La regla del audio dudoso volvió a dictar la oración que hay que hablar: $dictado. " +
+                "Encarga la acción; la frase la compone el modelo.",
+            dictado.isEmpty(),
+        )
+    }
+
+    private fun sourceRoot(): File? {
+        val tail = "src/main/java/com/fifo/voicepipeline"
+        val override: String? = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")
+        if (override != null && File(override, tail).isDirectory) return File(override, tail)
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (dir != null) {
+            val candidate = File(dir, tail)
+            if (candidate.isDirectory) return candidate
+            dir = dir.parentFile
+        }
+        return null
+    }
+
     private fun readSource(relative: String): String {
         val tail = "src/main/java/com/fifo/voicepipeline/$relative"
         val override: String? = System.getProperty("fifo.source.root") ?: System.getenv("FIFO_SOURCE_ROOT")

@@ -174,6 +174,24 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun testVoiceSession_followUpWindowIgnoresTranscriptWithoutPronounceableWord() = runTest(testDispatcher) {
+        // En la ventana de seguimiento se aceptan turnos sin "Fifo", así que lo único que
+        // separa una respuesta de un murmullo ilegible es la regla estructural (#46 4c).
+        voiceSession.speakResponse("¿A qué hora te gustaría salir a pasear?")
+        inMemoryOutbound.finishCurrentSpeech()
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(turnOrchestrator.expectFollowUp.value)
+
+        voiceSession.processUserUtterance("Kyrkyn lkj hgf")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals("Sin palabras utilizables", voiceSession.statusMessage.value)
+        assertEquals(0, inMemoryCognition.receivedQueries.size)
+        // Sigue sonando solo la pregunta de Fifo: el murmullo no abrió locución nueva.
+        assertEquals(1, inMemoryOutbound.spokenUtterances.size)
+    }
+
+    @Test
     fun testVoiceSession_silenceCommandProducesAbsoluteSilenceWithoutRoboticTemplates() = runTest(testDispatcher) {
         // Cuando el usuario ordena silencio, Fifo no emite ninguna locución hablada
         voiceSession.speakResponse("Estaba contándote una historia muy larga...")

@@ -1241,6 +1241,14 @@ class VoicePipelineManager(
     private fun isGreetingOnly(text: String): Boolean = UtterancePolicy.isGreetingOnly(text)
 
     /**
+     * Si la transcripción alcanza para abrir turno ([UtterancePolicy]).
+     *
+     * Estructural y sin diccionario: el facade no decide con listas de palabras si
+     * el habla fue ruido (#46 unidad 4c).
+     */
+    private fun isUsableTranscript(text: String): Boolean = UtterancePolicy.isUsableTranscript(text)
+
+    /**
      * Determina si el texto transcrito es un eco de la propia voz de Fifo.
      * Nunca descarta audio si Fifo terminó y espera respuesta (follow-up o
      * barge-in): "Boleros", "Sí" o "A las ocho" pueden coincidir con la pregunta.
@@ -1252,6 +1260,20 @@ class VoicePipelineManager(
             isSpeakingNow = isSpeakingNow,
             awaitingAnswer = expectFollowUpQuestion || isWaitingForBargeInFollowUp
         )
+
+    /**
+     * Reposo tras descartar una transcripción sin palabras utilizables (#46 unidad 4c).
+     *
+     * Silencio paciente: no se locuta nada —ni una aclaración— para no convertir el
+     * ruido ambiente en un bucle de repreguntas. Es el mismo reposo que ya aplicaba
+     * el camino del audio, ahora en los dos sitios que consultan la política.
+     */
+    private fun restAfterUnusableTranscript(query: String, origin: String) {
+        Log.i(TAG, "Transcripción descartada por sin palabras utilizables ($origin): '$query'")
+        _state.value = if (_isAwake.value) PipelineState.IDLE else PipelineState.SLEEPING
+        _statusMessage.value = if (_isAwake.value) "Listo — habla cuando quieras" else "Fifo en reposo · Diga 'Fifo' para hablar"
+        updateEspDisplay(state = if (_isAwake.value) "LISTO" else "DURMIENDO")
+    }
 
     /**
      * Permite actualizar dinámicamente la clave para Groq LPU (Cerebro IA principal).
@@ -1440,10 +1462,10 @@ class VoicePipelineManager(
                 isWaitingForBargeInFollowUp = false
                 interruptedSpokenSentence = null
 
-                // Validación de coherencia en español para detectar transcripciones erróneas o ruido
-                val coherenceResult = com.fifo.voicepipeline.audio.SpanishCoherenceValidator.validate(query)
-                if (!coherenceResult.isCoherent) {
-                    Log.w(TAG, "Consulta descartada por baja coherencia: '$query' (${coherenceResult.reason})")
+                // La transcripción debe traer al menos una palabra pronunciable. La
+                // decisión es de la política léxica, no de un glosario de palabras.
+                if (!isUsableTranscript(query)) {
+                    restAfterUnusableTranscript(query, "texto")
                     return@launch
                 }
 
@@ -1690,14 +1712,10 @@ class VoicePipelineManager(
                 isWaitingForBargeInFollowUp = false
                 interruptedSpokenSentence = null
 
-                // Validación de coherencia en español para descartar alucinaciones de Whisper con ruido ambiental
-                val coherenceResult = com.fifo.voicepipeline.audio.SpanishCoherenceValidator.validate(query)
-                if (!coherenceResult.isCoherent) {
-                    Log.w(TAG, "Audio transcrito descartado por baja coherencia: '$query' (${coherenceResult.reason})")
-                    // Silencio paciente: no hablar ni crear bucle de aclaraciones ante ruido de fondo
-                    _state.value = if (_isAwake.value) PipelineState.IDLE else PipelineState.SLEEPING
-                    _statusMessage.value = if (_isAwake.value) "Listo — habla cuando quieras" else "Fifo en reposo · Diga 'Fifo' para hablar"
-                    updateEspDisplay(state = if (_isAwake.value) "LISTO" else "DURMIENDO")
+                // Alucinaciones de Whisper y ruido ambiental: misma regla que el camino
+                // `SESSION`, sin glosario ni umbral de vocabulario (#46 unidad 4c).
+                if (!isUsableTranscript(query)) {
+                    restAfterUnusableTranscript(query, "audio")
                     return@launch
                 }
 

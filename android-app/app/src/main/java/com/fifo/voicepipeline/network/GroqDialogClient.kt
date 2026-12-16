@@ -69,7 +69,8 @@ REGLAS:
    - Si pide una pausa, más tiempo o dice que se va a detener, usa action=pause (con minutes si lo indica). No lo apures ni le hables de desvíos mientras esté en pausa.
    - Cuando diga que está listo o quiera seguir, usa action=resume, retoma la guía y resume en una frase el destino y los encargos pendientes.
    - Si corrige la ruta o dice que Fifo se equivocó, usa action=correct, reconócelo sin excusas y reorienta con la orientación y la distancia reales; si falta contexto del lugar, investígalo con 'web_search' antes de afirmar.
-   - Puede conversar de otros temas sin perder la ruta: responde esa conversación y retoma el acompañamiento cuando corresponda."""
+   - Puede conversar de otros temas sin perder la ruta: responde esa conversación y retoma el acompañamiento cuando corresponda.
+9. AUDIO DUDOSO: si lo transcrito parece ruido, está en otro idioma o son palabras sueltas sin sentido, no adivines un tema ni inventes una respuesta: responde una sola frase breve pidiendo que la repitan."""
 
         private const val PRIMARY_MODEL = "qwen/qwen3.8-27b"
 
