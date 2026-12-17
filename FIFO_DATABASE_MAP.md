@@ -390,7 +390,7 @@ Fifo cuenta con un sistema de **Skills (Herramientas / Function Calling)** que l
   * `answer` / `hangup` / `status`: delegan en `CallStateCoordinator` (el estado de la llamada no vive en la skill) y publican la identificación por `CallRemotePort` (ADR-0051, ADR-0053).
   * Cada evento de llamada entra al backend por `CallRemotePort.logCallEvent`.
 * **Respuesta hablada de Fifo:** la redacta el modelo con el hecho ya ejecutado delante (regla 1, #46): no hay frases enlatadas en esta skill.
-* **Mensaje de texto: no existe todavía.** Ninguna skill manda SMS hoy. `send_checkin_sms` quedó documentado aquí como promesa sin implementación y se retira de este mapa; la unidad de SMS real (`SmsManager` + permiso `SEND_SMS` + consentimiento explícito) es trabajo pendiente de #46, y hasta que exista la guarda `Fifo no promete un SMS que no puede mandar` de `GroqToolCatalogParityTest` sigue en pie: ni el catálogo ni el prompt ofrecen SMS.
+* **Mensaje de texto: no existe todavía.** Ninguna skill manda SMS hoy. `send_checkin_sms` quedó documentado aquí como promesa sin implementación y se retira de este mapa; la unidad de SMS real (`SmsManager` + permiso `SEND_SMS` + consentimiento explícito) es trabajo pendiente de #46. Mientras no exista, la guarda `Fifo no promete un SMS que no puede mandar` de `GroqToolCatalogParityTest` se mantiene: ni el catálogo ni el prompt ofrecen SMS. Cuando aparezca un `SmsManager` real, esa guarda hay que reemplazarla por una que exija la herramienta publicada y el consentimiento.
 
 #### 💾 5. `ProfileDatabaseSkill` (Mutaciones de Perfil y Comunidad)
 * **Objetivo:** Guardar en la base de datos cada dato personal y gusto aprendido en la conversación.
