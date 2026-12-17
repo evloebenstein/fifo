@@ -1,6 +1,7 @@
 package com.fifo.voicepipeline.skills
 
 import com.google.gson.JsonParser
+import com.fifo.voicepipeline.data.session.ContinuousListeningState
 import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.InMemoryLocationAdapter
 import com.fifo.voicepipeline.location.NearbyPlaceMatch
@@ -72,6 +73,11 @@ class VoiceIntentRouterTest {
         assertTrue(navigationManager.isNavigating)
     }
 
+    /**
+     * Confirmar un destino pendiente no tiene herramienta que lo redacte, así que la
+     * rama anota el hecho en la ristra y lo entrega en `data` con `spokenFeedback` vacío:
+     * la frase la compone el modelo con la ruta ya iniciada (#46 4d).
+     */
     @Test
     fun testPendingDestinationConfirmationUsesInjectedNavigationManager() = runBlocking {
         navigationManager.setPendingDestination(
@@ -94,17 +100,26 @@ class VoiceIntentRouterTest {
                 relativeDirection = "gira a la derecha"
             )
         )
+        val recorded = mutableListOf<String>()
+        val annotated = VoiceIntentRouter(
+            navigationManager,
+            recordAction = { name, args -> recorded += "$name${args["destination"] ?: ""}" }
+        )
         val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            fail("Confirmar una ruta no pasa por una skill: no hay herramienta que la redacte")
             SkillResult(success = true, spokenFeedback = "ok")
         }
 
-        val result = router.routeFastIntent("sí, guíame", executor)
+        val result = annotated.routeFastIntent("sí, guíame", executor)
 
         assertNotNull(result)
         assertTrue(navigationManager.isNavigating)
         assertNull(navigationManager.pendingDestination)
         assertEquals("Farmacia Los Aromos", navigationManager.activeRoute?.name)
-        assertTrue(result?.spokenFeedback?.contains("Farmacia Los Aromos") == true)
+        assertEquals("", result?.spokenFeedback)
+        assertEquals("Farmacia Los Aromos", result?.data?.get("navigation_started"))
+        assertEquals(true, result?.data?.get("keep_listening"))
+        assertEquals(listOf("start_navigationFarmacia Los Aromos"), recorded)
     }
 
     @Test
@@ -116,15 +131,19 @@ class VoiceIntentRouterTest {
             fullAddress = "Av. Providencia 123",
             road = "Av. Providencia"
         )
+        val recorded = mutableListOf<String>()
+        val annotated = VoiceIntentRouter(navigationManager, recordAction = { name, _ -> recorded += name })
         val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
             SkillResult(success = true, spokenFeedback = "ok")
         }
 
-        val result = router.routeFastIntent("cancela la ruta", executor)
+        val result = annotated.routeFastIntent("cancela la ruta", executor)
 
         assertNotNull(result)
         assertFalse(navigationManager.isNavigating)
-        assertEquals(true, result?.data?.get("cancelled_navigation"))
+        assertEquals("", result?.spokenFeedback)
+        assertEquals("Farmacia Los Aromos", result?.data?.get("navigation_cancelled"))
+        assertEquals(listOf("stop_navigation"), recorded)
     }
 
     @Test
@@ -219,20 +238,77 @@ class VoiceIntentRouterTest {
         assertEquals("time", executedArgs?.get("feature"))
     }
 
+    /**
+     * El descanso y el silencio no son del router. Quien invoca se los pide a
+     * `UtterancePolicy` y los cierra el dueño de la escucha —`TurnOrchestrator.goToSleep`
+     * en `SESSION`, `listening.request(false)` en el facade— y la despedida la redacta el
+     * modelo con el turno anotado. Una rama acá duplicaba ese dueño, locutaba «Fifo
+     * descansando.» y dejaba el descanso fuera de la ristra (#46 4d).
+     */
     @Test
-    fun testSleepAndSilenceCommandsExecuteLocally() = runBlocking {
+    fun testSleepAndSilenceAreNotOwnedByTheRouter() = runBlocking {
+        val listening = ContinuousListeningState()
+        listening.mirror(true)
+        val recorded = mutableListOf<String>()
+        val annotated = VoiceIntentRouter(
+            navigationManager,
+            listening,
+            recordAction = { name, _ -> recorded += name }
+        )
         val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            fail("El descanso no ejecuta ninguna skill: lo cierra quien invoca")
             SkillResult(success = true, spokenFeedback = "ok")
         }
 
-        val sleepResult = router.routeFastIntent("Fifo descansa", executor)
-        assertNotNull(sleepResult)
-        assertTrue(sleepResult?.spokenFeedback?.contains("descansando") == true)
-        assertEquals(true, sleepResult?.data?.get("go_to_sleep"))
+        assertNull(router.routeFastIntent("Fifo descansa", executor))
+        assertNull(router.routeFastIntent("silencio", executor))
+        assertNull(annotated.routeFastIntent("duérmete", executor))
+        assertTrue("el router apagó la escucha continua", listening.active.value)
+        assertTrue("el router anotó un descanso que no es suyo: $recorded", recorded.isEmpty())
+    }
 
-        val silenceResult = router.routeFastIntent("silencio", executor)
-        assertNotNull(silenceResult)
-        assertEquals(true, silenceResult?.data?.get("go_to_sleep"))
+    /**
+     * «Modo continuo» tampoco tiene herramienta: el router pide la escucha, anota el
+     * hecho y lo entrega vacío para que el modelo lo narre con la acción ya hecha.
+     */
+    @Test
+    fun testContinuousListeningReturnsTheFactAndLeavesItsTrace() = runBlocking {
+        val listening = ContinuousListeningState()
+        val recorded = mutableListOf<String>()
+        val annotated = VoiceIntentRouter(
+            navigationManager,
+            listening,
+            recordAction = { name, _ -> recorded += name }
+        )
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            fail("El modo continuo no pasa por una skill: no hay herramienta que lo redacte")
+            SkillResult(success = true, spokenFeedback = "ok")
+        }
+
+        val result = annotated.routeFastIntent("Fifo, modo continuo", executor)
+
+        assertNotNull(result)
+        assertTrue("la escucha continua no se pidió", listening.active.value)
+        assertEquals("", result?.spokenFeedback)
+        assertEquals("on", result?.data?.get("continuous_listening"))
+        assertEquals(listOf("continuous_listening"), recorded)
+    }
+
+    /**
+     * Las ramas que sí pasan por una skill ya dejaron su rastro en `executeSkill`: anotar
+     * otra vez duplica la interacción y hace que el agente crea que la persona repitió.
+     */
+    @Test
+    fun testBranchesThatExecuteASkillDoNotRecordTwice() = runBlocking {
+        val recorded = mutableListOf<String>()
+        val annotated = VoiceIntentRouter(navigationManager, recordAction = { name, _ -> recorded += name })
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            SkillResult(success = true, spokenFeedback = "Hardware ejecutado")
+        }
+
+        assertNotNull(annotated.routeFastIntent("enciende la linterna", executor))
+        assertNotNull(annotated.routeFastIntent("¿qué hora es?", executor))
+        assertTrue("una skill anotada dos veces: $recorded", recorded.isEmpty())
     }
 
     @Test
@@ -400,21 +476,18 @@ class VoiceIntentRouterTest {
     }
 
     /**
-     * Qué se delega a propósito: la despedida suelta es conversación, no un comando de
-     * sueño. El modelo la responde y el `InteractionLedger` deja el rastro (#46 3a).
+     * Qué se delega a propósito: la despedida suelta es conversación y el sueño explícito
+     * no es del router, que antes lo respondía con «Fifo descansando.». El modelo las
+     * responde y el `InteractionLedger` deja el rastro (#46 3a, 4d).
      */
     @Test
-    fun testBareFarewellIsConversationWhileExplicitSleepStaysMechanical() = runBlocking {
+    fun testFarewellsAndExplicitSleepAreAllDelegated() = runBlocking {
         val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
             SkillResult(success = true, spokenFeedback = "ok")
         }
 
         assertNull(router.routeFastIntent("listo fifo", executor))
         assertNull(router.routeFastIntent("chao", executor))
-
-        val sleep = router.routeFastIntent("Fifo, hasta luego", executor)
-
-        assertNotNull(sleep)
-        assertEquals(true, sleep?.data?.get("go_to_sleep"))
+        assertNull(router.routeFastIntent("Fifo, hasta luego", executor))
     }
 }

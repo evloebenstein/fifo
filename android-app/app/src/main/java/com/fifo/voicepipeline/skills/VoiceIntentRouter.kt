@@ -10,8 +10,16 @@ import com.fifo.voicepipeline.pipeline.session.UtterancePolicy
  *
  * Principio Arquitectónico Fundamental:
  * - Resuelve en microsegundos (<0.001 ms) ÚNICAMENTE comandos mecánicos y de hardware
- *   sin ambigüedad (colgar/atender llamadas, linterna, volumen, batería, hora, descanso,
- *   cancelar una ruta activa).
+ *   sin ambigüedad (colgar/atender llamadas, linterna, volumen, batería, hora, cancelar
+ *   una ruta activa, modo continuo y confirmar un destino pendiente).
+ * - **Entrega hechos, no frases.** Las tres ramas que no pasan por [executeSkill] —modo
+ *   continuo, confirmar un destino pendiente y cancelar la ruta— no tienen herramienta que
+ *   las redacte, así que devuelven el hecho en `data` con `spokenFeedback` vacío y lo
+ *   registra en la ristra. La frase la compone el modelo con el hecho ya ejecutado
+ *   delante (#46 4d): antes cada rama locutaba su propia oración escrita a mano.
+ * - El descanso y el silencio **no son de este router.** Los pide quien invoca a
+ *   `UtterancePolicy` y los cierra el dueño de la escucha; una rama aquí duplicaba ese
+ *   dueño y hablaba «Fifo descansando.» antes de que el modelo redactara la despedida.
  * - **Una orden, no una mención.** Cada rama exige la *forma* de la orden: el verbo
  *   aparece como palabra completa («apagaste» no es «apaga»), la frase no está escrita
  *   como pregunta, o —en la hora y la fecha— es la forma canónica corta. Quien menciona
@@ -30,13 +38,12 @@ import com.fifo.voicepipeline.pipeline.session.UtterancePolicy
  * - No depende de `Context`: el estado que necesita es el [FifoNavigationManager]
  *   y la proyección de escucha, inyectados, así que es puro-JVM y testeable sin
  *   Android. Sin proyección (pruebas JVM) los comandos de escucha solo devuelven
- *   el resultado y no tocan estado global (ADR-0050).
+ *   el resultado y no tocan estado global (ADR-0050); sin [recordAction] no escriben
+ *   la ristra de interacciones.
  * - La telefonía **no** se decide acá: [callAction] es la única autoridad léxica
  *   (`UtterancePolicy.classifyCallAction`, ADR-0042) aplicada sobre el estado real
  *   de la llamada. Este router tuvo listas propias que contestaban sin invocación;
- *   esa duplicación quedó borrada. Por el mismo motivo el descanso y el silencio se
- *   piden a `UtterancePolicy.isSleepCommand`/`isSilenceCommand` en vez de repetir aquí
- *   las veinte frases que la política ya conoce, y el marcador de pregunta viene de
+ *   esa duplicación quedó borrada. El marcador de pregunta viene de
  *   `UtterancePolicy.isWrittenAsQuestion`.
  */
 class VoiceIntentRouter(
@@ -47,7 +54,15 @@ class VoiceIntentRouter(
      * decisión exige saber si hay timbrado, y ese estado vive en el grafo, no aquí.
      * Sin clasificación (pruebas JVM, o un grafo sin llamada) no se toca telefonía.
      */
-    private val callAction: (String) -> CallAction? = { null }
+    private val callAction: (String) -> CallAction? = { null },
+    /**
+     * Anota en la ristra una acción que no pasó por `executeSkill`, porque no tiene
+     * herramienta que la redacte. El dueño del registro es el `InteractionLedger` del
+     * grafo, así que la costura llega inyectada (ADR-0051) y sin ella el router no
+     * escribe estado global: la persona repite «sí, guíame» y el agente no ve que ya
+     * lo hizo.
+     */
+    private val recordAction: (name: String, args: Map<String, Any?>) -> Unit = { _, _ -> }
 ) {
 
     /**
@@ -87,26 +102,15 @@ class VoiceIntentRouter(
             core.hasPhrase("no", "te", "duermas") || core.hasPhrase("sigue", "atento")
         ) {
             listening?.request(true)
+            recordAction("continuous_listening", emptyMap())
             return SkillResult(
                 success = true,
-                spokenFeedback = "Modo continuo activado."
+                spokenFeedback = "",
+                data = mapOf("continuous_listening" to "on")
             )
         }
 
-        // ── 3. COMANDOS DE DESCANSO / SILENCIO / DESPEDIDA ────────────────────────────────
-        // Sin listas propias: la dueña de ese léxico es UtterancePolicy (ADR-0042). Lo que
-        // antes se atrapaba con «listo fifo» o «chao» a secas ahora es conversación, y la
-        // responde el modelo con la ristra de interacciones delante.
-        if (UtterancePolicy.isSleepCommand(text) || UtterancePolicy.isSilenceCommand(text)) {
-            listening?.request(false)
-            return SkillResult(
-                success = true,
-                spokenFeedback = "Fifo descansando.",
-                data = mapOf("go_to_sleep" to true)
-            )
-        }
-
-        // ── 4. LOCALIZADOR FÍSICO DEL ROBOT FIFO (Beep sonoro) ───────────────────────────
+        // ── 3. LOCALIZADOR FÍSICO DEL ROBOT FIFO (Beep sonoro) ───────────────────────────
         // Aquí la forma interrogativa SÍ es el comando («¿dónde estás, Fifo?»), por eso esta
         // rama no mira el marcador de pregunta sino que la petición vaya al propio dispositivo.
         // La invocación puede ir antes o después: «Fifo, ¿dónde estás?» vale igual que
@@ -119,7 +123,7 @@ class VoiceIntentRouter(
             return executeSkill("find_fifo_device", emptyMap())
         }
 
-        // ── 5. CONTROL DE HARDWARE DEL TELÉFONO ───────────────────────────────────────────
+        // ── 4. CONTROL DE HARDWARE DEL TELÉFONO ───────────────────────────────────────────
         // Linterna: verbo de encendido o apagado junto a la luz, o el sustantivo solo como
         // comando corto. «¿Apagaste la luz cuando te fuiste?» no es una orden de Fifo.
         val lightOn = core.has("prende", "prenda", "prendan", "enciende", "encienda", "enciendan", "activa", "active")
@@ -169,7 +173,7 @@ class VoiceIntentRouter(
             return executeSkill("control_device_hardware", mapOf("feature" to "time"))
         }
 
-        // ── 6. CONFIRMACIÓN NATURAL DE DESTINO PENDIENTE ───────────────────────────────────
+        // ── 5. CONFIRMACIÓN NATURAL DE DESTINO PENDIENTE ───────────────────────────────────
         val pending = navigationManager.pendingDestination
         if (pending != null) {
             // Afirmativo corto y exacto, en forma normalizada: «sí, guíame» y «Sí guíame» son
@@ -183,13 +187,12 @@ class VoiceIntentRouter(
                 val active = navigationManager.confirmPendingDestination()
                 if (active != null) {
                     val targetName = active.name
-
+                    recordAction("start_navigation", mapOf("destination" to targetName))
                     return SkillResult(
                         success = true,
-                        spokenFeedback = "Ruta iniciada hacia $targetName.",
+                        spokenFeedback = "",
                         data = mapOf(
-                            "destination" to active.name,
-                            "started_navigation" to true,
+                            "navigation_started" to targetName,
                             "keep_listening" to true
                         )
                     )
@@ -197,7 +200,7 @@ class VoiceIntentRouter(
             }
         }
 
-        // ── 7. NAVEGACIÓN PEATONAL ACTIVA (Solo si ya está en curso) ──────────────────────
+        // ── 6. NAVEGACIÓN PEATONAL ACTIVA (Solo si ya está en curso) ──────────────────────
         if (navigationManager.isNavigating) {
             // Cancelar ruta
             if (core.hasPhrase("cancela", "la", "ruta") || core.hasPhrase("cancela", "el", "viaje") ||
@@ -206,10 +209,11 @@ class VoiceIntentRouter(
             ) {
                 val destName = navigationManager.activeRoute?.name ?: "el destino"
                 navigationManager.stopNavigation()
+                recordAction("stop_navigation", mapOf("destination" to destName))
                 return SkillResult(
                     success = true,
-                    spokenFeedback = "Entendido, detuve las indicaciones hacia $destName.",
-                    data = mapOf("cancelled_navigation" to true)
+                    spokenFeedback = "",
+                    data = mapOf("navigation_cancelled" to destName)
                 )
             }
 
@@ -221,7 +225,7 @@ class VoiceIntentRouter(
             // que no admiten redacción (cancelar la ruta).
         }
 
-        // ── 8. El resto es informativo: lo redacta el LLM ─────────────────────────────────
+        // ── 7. El resto es informativo: lo redacta el LLM ─────────────────────────────────
         // "¿Dónde estoy?", "¿en qué calle estoy?", "¿dónde voy?", "¿cuánto falta?",
         // memoria episódica, qué dijo una persona, recomendaciones, recetas,
         // vestimentas, noticias o cualquier duda requieren el contexto enriquecido

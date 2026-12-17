@@ -59,6 +59,12 @@ class FifoSkillRegistry(
                 text,
                 isRinging = graph.telephony.incomingCall.value?.isRinging == true
             )
+        },
+        // Las ramas del router que no pasan por una skill también dejan rastro: el dueño
+        // del registro es el grafo (ADR-0051), así que la costura se inyecta y el router
+        // no escribe estado global por su cuenta.
+        recordAction = { name, args ->
+            graph.interactions.recordAction(name, InteractionOrigin.FAST_PATH, args)
         }
     ),
     /**

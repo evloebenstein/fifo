@@ -182,14 +182,22 @@ class VoiceSessionFastPathTest {
         assertEquals(listOf(cognition.responseToReturn), outbound.spoken)
     }
 
+    /**
+     * La ruta ya empezó: el router entrega el hecho con `spokenFeedback` vacío y quien
+     * habla es el modelo, con el hecho delante y la ventana de seguimiento abierta
+     * (#46 4d). Antes esta rama locutaba «Ruta iniciada hacia la farmacia.» escrita a mano.
+     */
     @Test
-    fun testKeepListeningOpensTheFollowUpWindow() = runTest(testDispatcher) {
+    fun testFactWithoutPayloadIsNarratedByTheModelAndOpensTheWindow() = runTest(testDispatcher) {
         val s = session(fastPath = { text ->
             seamCalls += text
             SkillResult(
                 success = true,
-                spokenFeedback = "Ruta iniciada hacia la farmacia.",
-                data = mapOf("keep_listening" to true)
+                spokenFeedback = "",
+                data = mapOf(
+                    "navigation_started" to "Farmacia Los Aromos",
+                    "keep_listening" to true
+                )
             )
         })
 
@@ -199,6 +207,24 @@ class VoiceSessionFastPathTest {
         assertTrue(
             "una ruta recién confirmada cerró la ventana: la persona tiene que volver a decir Fifo",
             orchestrator.expectFollowUp.value
+        )
+        assertEquals(1, cognition.receivedQueries.size)
+        val prompt = cognition.receivedQueries.single()
+        assertTrue("el hecho no llegó al modelo: $prompt", prompt.contains("navigation_started=Farmacia Los Aromos"))
+        assertTrue(
+            "el prompt del hecho no encarga la acción: $prompt. Sin esa encarga el modelo puede " +
+                "ejecutar otra vez la ruta que ya empezó.",
+            prompt.contains("no la vuelvas a ejecutar")
+        )
+        assertFalse(
+            "la bandera de la ventana no es un hecho que valga la pena narrar: $prompt",
+            prompt.contains("keep_listening")
+        )
+        assertEquals(listOf(cognition.responseToReturn), outbound.spoken)
+        assertEquals(
+            "el turno se anotó con el prompt en vez de la frase de la persona",
+            "Fifo, sí, guíame",
+            journal.all().single().userText
         )
     }
 

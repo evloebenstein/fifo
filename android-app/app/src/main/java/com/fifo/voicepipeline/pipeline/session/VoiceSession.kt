@@ -56,6 +56,10 @@ class VoiceSession(
      * Camino mecánico del grafo (#46 unidad 3e): el mismo router que resuelve sin
      * red en el legacy. Se inyecta porque construir el registry pide `Context` y
      * este módulo se prueba en JVM. `null` deja todo el turno en manos del modelo.
+     *
+     * Devuelve un [SkillResult] con payload, no con la respuesta: si su
+     * `spokenFeedback` viene vacío el turno lo redacta el modelo con el hecho ya
+     * ejecutado (#46 4d).
      */
     private val fastPath: (suspend (String) -> SkillResult?)? = null,
     private val callState: StateFlow<CallSnapshot>? = null,
@@ -491,8 +495,18 @@ class VoiceSession(
             // el localizador necesita la invocación y `extractQuery` la borra. El
             // descanso queda fuera para que la despedida la siga redactando el modelo.
             val mechanical = if (isSleepCommand) null else fastPath?.invoke(text)
-            val turn = mechanical?.let { DialogTurn.Spoken(it.spokenFeedback) }
-                ?: speechCognition.generateDialogTurn(queryForLlm, skillRegistry, speaker)
+            // El camino mecánico entrega hechos, no frases (#46 4d). Con payload se locuta
+            // tal cual; con `spokenFeedback` vacío —las ramas del router que no tienen
+            // herramienta que las redacte— la acción ya se ejecutó y el hecho lo narra el
+            // modelo, sin catálogo de herramientas para que no vuelva a ejecutarla.
+            val turn = when {
+                mechanical == null ->
+                    speechCognition.generateDialogTurn(queryForLlm, skillRegistry, speaker)
+                mechanical.spokenFeedback.isNotBlank() ->
+                    DialogTurn.Spoken(mechanical.spokenFeedback)
+                else ->
+                    speechCognition.generateDialogTurn(factPromptFor(queryForLlm, mechanical), null, speaker)
+            }
             val response = when (turn) {
                 is DialogTurn.Spoken -> turn.text
                 is DialogTurn.Unavailable -> turn.fallbackSpeech()

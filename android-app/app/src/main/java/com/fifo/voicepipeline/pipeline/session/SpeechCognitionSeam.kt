@@ -22,6 +22,31 @@ internal fun dialogPromptFor(query: String): String =
     if (query.isBlank() || query.equals("fifo", ignoreCase = true)) WAKE_ONLY_PROMPT else query
 
 /**
+ * Banderas de control del pipeline: dicen qué hace la app después del turno, no qué
+ * pasó. No se le muestran al modelo porque no son un hecho que valga la pena narrar.
+ */
+private val CONTROL_FACT_KEYS = setOf("keep_listening")
+
+/**
+ * Cómo se le pide al modelo que narre una acción que el fast-path ya ejecutó (#46 4d).
+ *
+ * El hecho viaja como dato y la instrucción es «no lo vuelvas a ejecutar», nunca «di
+ * esto». Vive junto a la costura porque los dos caminos del pipeline la necesitan: una
+ * frase escrita por camino termina divergiendo, y aquí no hay frase escrita.
+ */
+internal fun factPromptFor(query: String, result: SkillResult): String = buildString {
+    append(query)
+    append("\nLa app ya ejecutó esta acción en el teléfono: no la vuelvas a ejecutar ni pidas ")
+    append("confirmación. Informa a la persona en una sola frase breve que ya quedó hecho.")
+    val facts = result.data.entries
+        .filterNot { it.key in CONTROL_FACT_KEYS }
+        .joinToString(", ") { (key, value) -> "$key=$value" }
+    if (facts.isNotBlank()) {
+        append("\nHecho ejecutado: ").append(facts)
+    }
+}
+
+/**
  * Proveedor desacoplado de contexto ambiental, temporal y de memoria episódica.
  * Permite inyectar contexto enriquecido en producción o fixtures limpios en pruebas unitarias.
  */
