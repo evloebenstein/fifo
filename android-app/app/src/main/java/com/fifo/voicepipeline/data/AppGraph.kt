@@ -20,6 +20,7 @@ import com.fifo.voicepipeline.data.modules.BackendMemoryRemote
 import com.fifo.voicepipeline.data.session.ContinuousListeningState
 import com.fifo.voicepipeline.data.session.InteractionLedger
 import com.fifo.voicepipeline.data.session.UserSession
+import com.fifo.voicepipeline.data.sms.AndroidSmsSender
 import com.fifo.voicepipeline.location.FifoLocationHelper
 import com.fifo.voicepipeline.telephony.CallStateCoordinator
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,8 @@ import kotlinx.coroutines.SupervisorJob
  * - [conversationContext] → ventana de prompt y búsqueda profunda.
  * - [telephony] → estado visible de la llamada (la acción vive en `FifoCallManager`).
  * - [listening] → proyección de la escucha continua; el dueño es `TurnOrchestrator`.
+ * - [contactSource] → lectura de la libreta del teléfono; la sincronía y el SMS comparten la misma.
+ * - [smsSender] → envío de SMS por `SmsManager`; la decisión de mandar es de `SendSmsSkill`.
  *
  * Es la única puerta al estado del usuario: el accessor histórico se borró al
  * cerrar la migración strangler (ADR-0054).
@@ -85,10 +88,15 @@ class AppGraph internal constructor(
         userId = { identity.userProfile.value.id }
     )
 
+    val contactSource = AndroidContactSource(appContext)
+
     val contactsSync = DeviceContactsSync(
-        source = AndroidContactSource(appContext),
+        source = contactSource,
         graph = relationalGraph
     )
+
+    /** El módem de mensajes del teléfono. La decisión de mandar es de la skill, no de esta pieza. */
+    val smsSender = AndroidSmsSender(appContext)
 
     val device = DeviceState(
         database = { database },

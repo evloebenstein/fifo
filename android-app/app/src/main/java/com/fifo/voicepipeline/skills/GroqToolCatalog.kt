@@ -102,6 +102,15 @@ class GroqToolCatalog {
             hints = mapOf("phone_number" to "Número tal como lo dictó la persona, con o sin espacios"),
         ),
         Spec(
+            name = "send_sms",
+            description = "Envía un SMS desde el teléfono: contact_name o phone_number es el destino y " +
+                "message el texto exacto a enviar. Solo con consentimiento explícito de la persona.",
+            hints = mapOf(
+                "has_explicit_consent" to "true solo si la persona pidió enviar este mensaje en voz alta; nunca presuponerlo",
+                "message" to "Texto tal como la persona lo pidió, sin agregar nada",
+            ),
+        ),
+        Spec(
             name = "read_phone_contacts",
             description = "Contactos del celular: search, list, dictate",
             hints = mapOf("query" to "Nombre o parentesco (ej: 'Carmen', 'mamá', 'doctor')"),

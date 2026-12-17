@@ -9,7 +9,7 @@ Catálogo de habilidades ejecutables por el LLM (Groq) y por intenciones locales
 | Archivo | Rol |
 | :--- | :--- |
 | [`FifoSkill.kt`](FifoSkill.kt) | Interfaz base: `execute(args): SkillResult`. Toda skill implementa esta interfaz. |
-| [`FifoSkillRegistry.kt`](FifoSkillRegistry.kt) | **Fachada de delegación** sobre `GroqToolCatalog` y `VoiceIntentRouter`. Recibe `AppGraph` y construye las 13 skills activas con los módulos que usa cada una (ADR-0051). |
+| [`FifoSkillRegistry.kt`](FifoSkillRegistry.kt) | **Fachada de delegación** sobre `GroqToolCatalog` y `VoiceIntentRouter`. Recibe `AppGraph` y construye las 14 skills activas con los módulos que usa cada una (ADR-0051). |
 | [`VoiceIntentRouter.kt`](VoiceIntentRouter.kt) | Enrutador local sub-milisegundo para comandos de hardware sin ambigüedad (linterna, volumen, hora, batería, contestar/colgar llamada, cancelar ruta). Devuelve `null` para todo lo conversacional e informativo, incluida la ubicación y la orientación. No depende de `Context`. |
 | [`GroqToolCatalog.kt`](GroqToolCatalog.kt) | Catálogo OpenAI/Groq 100% dinámico. Genera los schemas JSON para el LLM sin acoplarse a un proveedor heredado. |
 | [`CalendarSkill.kt`](CalendarSkill.kt) | Día actual, fechas y recordatorios de calendario. |
@@ -24,6 +24,7 @@ Catálogo de habilidades ejecutables por el LLM (Groq) y por intenciones locales
 | [`PhoneDeviceControlSkill.kt`](PhoneDeviceControlSkill.kt) | Linterna, volumen, batería, hora — con respuestas empáticas dinámicas. |
 | [`ProfileDatabaseSkill.kt`](ProfileDatabaseSkill.kt) | Consulta y mutación del perfil de usuario activo. |
 | [`ReminderSkill.kt`](ReminderSkill.kt) | Creación y listado de recordatorios de voz (medicamentos, citas). |
+| [`SendSmsSkill.kt`](SendSmsSkill.kt) | La única mano que manda mensajes (`send_sms`): destino por número dictado, grafo relacional o libreta; consentimiento hablado `required` antes que el destino y **sin último recurso** —no recibe `UserIdentityModule`, así que el contacto de emergencia del perfil no es alcanzable. El módem entra por `SmsSenderPort` (ADR-0060). |
 | [`WebSearchSkill.kt`](WebSearchSkill.kt) | Búsqueda web en tiempo real para noticias, clima y verificación de locales. |
 
 ---
@@ -34,7 +35,8 @@ Catálogo de habilidades ejecutables por el LLM (Groq) y por intenciones locales
 2. **VoiceIntentRouter primero:** Comandos de hardware se resuelven en microsegundos localmente. El LLM solo ve lo conversacional.
 3. **`spokenFeedback` como hint:** El campo `spokenFeedback` de `SkillResult` es solo un fallback de emergencia; el texto final siempre lo genera el LLM con los datos de `SkillResult.data`.
 4. **Consultas informativas nunca se responden en el router:** ubicación (“¿dónde estoy?”), orientación activa (“¿dónde voy?”, “¿cuánto falta?”, “me desvié”) y cualquier pregunta de memoria o recomendación retornan `null`. El router solo ejecuta acciones mecánicas (contestar/colgar, hardware, cancelar ruta). Ver ADR-0039.
-5. **Resolución compartida de personas:** llamadas, agenda y recordatorios resuelven nombres, roles y apodos con `RelationalGraphModule.findContactByRoleOrName()`, respaldado por `ContactMatcher`. No reimplementes normalización de acentos ni comparación de tokens en una skill (ADR-0034).
+5. **Resolución compartida de personas:** llamadas, mensajería, agenda y recordatorios resuelven nombres, roles y apodos con `RelationalGraphModule.findContactByRoleOrName()`, respaldado por `ContactMatcher`. No reimplementes normalización de acentos ni comparación de tokens en una skill (ADR-0034).
 6. **La memoria profunda devuelve datos, no frases:** `ContextRecallSkill` recibe `ConversationContext.searchDeep()` por costura, no llama a la red ni a SQLite, y deja que el LLM redacte. La decisión de buscar vive en la política de recuperación del prompt, no en la skill (ADR-0049).
 7. **Módulos por constructor, cero accessor:** cada skill recibe `UserIdentityModule`, `EpisodicMemoryModule`, `CommunityModule`, `RelationalGraphModule`, `DeviceState`, `UserSession` o `CallStateCoordinator` según lo que use; el registro reparte desde `AppGraph`. Ninguna skill llama a `FifoDataRepository` (ADR-0051).
 8. **La red entra por un puerto:** la publicación va por `MemoryRemotePort`/`CommunityRemotePort` y las llamadas por `CallRemotePort`. Una skill no llama a `FifoBackendClient` (ADR-0051).
+9. **El hardware del teléfono entra por una costura, y el SMS no tiene último recurso:** el módem de mensajes es `SmsSenderPort` con `AndroidSmsSender` detrás —único dueño de `SmsManager`— y la libreta es `ContactSourcePort`. `SendSmsSkill` no recibe `UserIdentityModule`: si ningún candidato tiene número, no se manda a nadie, porque un SMS le llega a una persona de verdad. Marcar sí puede caer al contacto de emergencia del perfil; mandar un texto, no (ADR-0060).
