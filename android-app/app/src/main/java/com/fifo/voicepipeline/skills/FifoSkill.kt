@@ -4,7 +4,9 @@ package com.fifo.voicepipeline.skills
  * Resultado de la ejecución de un Skill de Fifo.
  *
  * @property success Indica si la herramienta se ejecutó correctamente.
- * @property spokenFeedback Frase empática y limpia para que el TTS la lea al adulto mayor.
+ * @property spokenFeedback La frase que se locuta tal cual, si la hay. Vacío cuando el
+ *   resultado es un hecho y quien lo redacta es el modelo (#46 4d): el payload no es
+ *   la respuesta.
  * @property data Metadatos o información devuelta por la herramienta.
  */
 data class SkillResult(

@@ -1741,15 +1741,22 @@ class VoicePipelineManager(
      * no hay modelo, habla el fallback tipado de [DialogTurn.Unavailable]. El turno
      * se anota con la frase de la persona, así que la despedida también entra a la
      * consolidación que hace [goToSleep].
+     *
+     * [prompt] y [withTools] existen para el turno de un hecho ya ejecutado (#46 4d):
+     * el prompt trae el hecho y el catálogo se queda fuera, porque narrar una acción
+     * no es repetirla.
      */
-    private suspend fun speakModelComposed(userText: String) {
-        val prompt = dialogPromptFor(userText)
+    private suspend fun speakModelComposed(
+        userText: String,
+        prompt: String = dialogPromptFor(userText),
+        withTools: Boolean = true
+    ) {
         _state.value = PipelineState.PROCESSING
         _statusMessage.value = "Consultando a Groq..."
         updateEspDisplay(state = "PENSANDO", transcript = userText)
 
         val turn = withTimeoutOrNull(DIALOG_TIMEOUT_MS) {
-            cloudClient.chat(prompt, skillRegistry)
+            cloudClient.chat(prompt, if (withTools) skillRegistry else null)
         } ?: DialogTurn.Unavailable(DialogTurn.Reason.TIMEOUT)
 
         val reply = TextSanitizer.cleanForSpeech(
@@ -1772,22 +1779,26 @@ class VoicePipelineManager(
         // 1. Verificación de intención directa por voz (respuesta ultra-rápida sin latencia)
         val directResult = skillRegistry.tryExecuteVoiceIntent(query)
         if (directResult != null) {
-            Log.i(TAG, "Skill ejecutada directamente por intención de voz: ${directResult.spokenFeedback}")
             if (directResult.data?.get("keep_listening") == true) {
                 expectFollowUpQuestion = true
                 _isAwake.value = true
             }
             val directFeedback = TextSanitizer.cleanForSpeech(directResult.spokenFeedback)
-            _aiResponse.value = directFeedback
-            _statusMessage.value = "Respondiendo..."
-            cloudClient.recordTurn(query, directFeedback)
-            activeSessionTurns.add(query to directFeedback)
-            speakResponseChunk(directFeedback)
-            if (directResult.data?.get("go_to_sleep") == true) {
-                goToSleep()
+            if (directFeedback.isNotBlank()) {
+                Log.i(TAG, "Payload de la skill locutado tal cual: $directFeedback")
+                _aiResponse.value = directFeedback
+                _statusMessage.value = "Respondiendo..."
+                cloudClient.recordTurn(query, directFeedback)
+                activeSessionTurns.add(query to directFeedback)
+                speakResponseChunk(directFeedback)
             } else {
-                resetAutoSleepTimer()
+                // #46 4d: el fast-path entregó un hecho ya ejecutado y registrado, sin
+                // herramienta que lo redacte. Lo narra el modelo y el turno se anota con
+                // la frase de la persona, no con el prompt.
+                Log.i(TAG, "Hecho del fast-path narreado por el modelo: ${directResult.data}")
+                speakModelComposed(query, factPromptFor(query, directResult), withTools = false)
             }
+            resetAutoSleepTimer()
             return
         }
 

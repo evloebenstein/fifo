@@ -479,8 +479,9 @@ class NoFabricatedContentContractTest {
     /**
      * El registro de interacciones es lo que vuelve visible el fast-path para el
      * modelo (#46 unidad 3a). Estas guardas sostienen tres invariantes baratas de
-     * romper y caras de recuperar: que las dos vías escriban por el mismo cuello,
-     * que el registro no vuelva a decidir con palabras y que su reloj sea monótono.
+     * romper y caras de recuperar: que las dos vías dejen la misma señal y el router
+     * no alcance la ristra por su cuenta, que el registro no vuelva a decidir con
+     * palabras y que su reloj sea monótono.
      */
     @Test
     fun `Las acciones del fast-path entran al registro por el cuello unico`() {
@@ -495,11 +496,23 @@ class NoFabricatedContentContractTest {
                 "quedaría indistinguible de una herramienta invocada por el modelo.",
             registry.any { it.contains("InteractionOrigin.FAST_PATH") },
         )
+        assertTrue(
+            "La costura `recordAction` del router dejó de conectarse al registro del grafo con " +
+                "`FAST_PATH`: una ráfaga resuelta por el router sería invisible para el modelo, " +
+                "que volvería a no ver la acción que ya ocurrió (issue #46 4d).",
+            registry.any {
+                it.contains("graph.interactions.recordAction(name, InteractionOrigin.FAST_PATH, args)")
+            },
+        )
         val router = codeLines("skills/VoiceIntentRouter.kt")
         assertTrue(
-            "`VoiceIntentRouter` volvió a escribir su propio rastro. El cuello único es `executeSkill` " +
-                "precisamente para que las dos vías dejen la misma señal.",
-            router.none { it.contains("recordAction") },
+            "`VoiceIntentRouter` volvió a alcanzar la ristra por su cuenta. El dueño del registro es " +
+                "el grafo (ADR-0051): las ramas sin herramienta piden la anotación por una costura " +
+                "inyectada, y así las dos vías dejan la misma señal.",
+            router.none {
+                it.contains("InteractionLedger") || it.contains("InteractionOrigin") ||
+                    it.contains("AppGraph") || it.contains("graph.")
+            },
         )
     }
 
@@ -556,10 +569,14 @@ class NoFabricatedContentContractTest {
             substringLexicon.isEmpty(),
         )
         assertTrue(
-            "El descanso y el silencio volvieron a tener lista propia en el router. La autoridad " +
-                "léxica es `UtterancePolicy` (ADR-0042) y acá solo se le pide la decisión.",
-            router.any { it.contains("UtterancePolicy.isSleepCommand(") } &&
-                router.any { it.contains("UtterancePolicy.isSilenceCommand(") },
+            "El router volvió a decidir el descanso o el silencio. Esa decisión no es suya: la pide " +
+                "quien invoca a `UtterancePolicy` (ADR-0042) y la cierra el dueño de la escucha, así " +
+                "que una rama acá duplica ese dueño y habla antes de que el modelo redacte la " +
+                "despedida (issue #46 4d).",
+            router.none {
+                it.contains("isSleepCommand") || it.contains("isSilenceCommand") ||
+                    it.contains("go_to_sleep")
+            },
         )
         assertTrue(
             "Ninguna rama mecánica consulta el marcador de pregunta, así que mencionar un " +
@@ -924,6 +941,156 @@ class NoFabricatedContentContractTest {
             "La regla del audio dudoso volvió a dictar la oración que hay que hablar: $dictado. " +
                 "Encarga la acción; la frase la compone el modelo.",
             dictado.isEmpty(),
+        )
+    }
+
+    /**
+     * Las ramas del fast-path que no tienen herramienta —modo continuo, confirmar un
+     * destino pendiente, cancelar la ruta— entregan el hecho en `data` y quedan en la
+     * ristra; la frase la redacta el modelo con la acción ya ejecutada (#46 4d). Antes
+     * cada rama locutaba su propia oración escrita a mano y el router además era dueño
+     * del descanso, que cierra quien invoca.
+     */
+    @Test
+    fun `El fast-path entrega hechos y no frases`() {
+        val root = sourceRoot()
+            ?: throw IllegalStateException(
+                "No se localizó el fuente de la app; fije -Dfifo.source.root o FIFO_SOURCE_ROOT.",
+            )
+        val enlatados = listOf(
+            "Modo continuo activado.",
+            "Ruta iniciada hacia",
+            "detuve las indicaciones",
+            "Fifo descansando.",
+            "go_to_sleep",
+        )
+        val restos = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.flatMap { file ->
+            val nombre = file.relativeTo(root).path.replace('\\', '/')
+            file.readText().lines().mapIndexedNotNull { index, line ->
+                val trimmed = line.trim()
+                val golpe = enlatados.firstOrNull { line.contains(it) }
+                val comentario = trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")
+                if (golpe == null || comentario) null else "$nombre:${index + 1} → $trimmed"
+            }
+        }.toList()
+        assertTrue(
+            "Volvió una frase enlatada del fast-path o el contrato de descanso: $restos. Las ramas " +
+                "sin herramienta devuelven el hecho en `data` y lo redacta el modelo; el descanso " +
+                "lo cierra quien invoca (issue #46 4d).",
+            restos.isEmpty(),
+        )
+
+        val router = codeLines("skills/VoiceIntentRouter.kt")
+        val frases = router.filter { it.contains("spokenFeedback =") }
+        assertTrue(
+            "El router volvió a escribir una frase para locutar: $frases. Sus ramas locales " +
+                "devuelven `spokenFeedback` vacío y el hecho en `data`.",
+            frases.isNotEmpty() && frases.all { it.endsWith("spokenFeedback = \"\",") },
+        )
+    }
+
+    /**
+     * El hecho ya se ejecutó: narrarlo no es repetirlo. Los dos caminos entregan el prompt
+     * compartido y le quitan el catálogo de herramientas al turno, porque un modelo que
+     * vuelve a tener `open_navigation_directions` delante puede iniciar la ruta dos veces.
+     */
+    @Test
+    fun `El hecho ya ejecutado se narra sin devolverle herramientas al modelo`() {
+        val session = codeLines("pipeline/session/VoiceSession.kt")
+        assertTrue(
+            "La sesión volvió a locutar el resultado mecánico sin mirar si viene vacío: sin esa " +
+                "mira el hecho del router se queda sin narrar y la persona no oye respuesta.",
+            session.any { it.contains("mechanical.spokenFeedback.isNotBlank()") },
+        )
+        assertTrue(
+            "La sesión volvió a hablar el payload mecánico tal cual, aunque venga vacío.",
+            session.none { it.contains("DialogTurn.Spoken(it.spokenFeedback)") },
+        )
+        assertEquals(
+            "Se esperaba que la sesión narre el hecho con el prompt compartido y sin catálogo de " +
+                "herramientas.",
+            1,
+            session.count {
+                it.contains("generateDialogTurn(factPromptFor(queryForLlm, mechanical), null, speaker)")
+            },
+        )
+
+        val facade = codeLines("pipeline/VoicePipelineManager.kt")
+        assertEquals(
+            "El facade dejó de narrar el hecho del fast-path: volvería a locutar un payload vacío.",
+            1,
+            facade.count {
+                it.contains("speakModelComposed(query, factPromptFor(query, directResult), withTools = false)")
+            },
+        )
+        assertEquals(
+            "El turno compuesto volvió a llevar catálogo para todos los casos: el turno del hecho " +
+                "ya ejecutado tiene que quedarse sin herramientas.",
+            1,
+            facade.count { it.contains("cloudClient.chat(prompt, if (withTools) skillRegistry else null)") },
+        )
+    }
+
+    /**
+     * Una sola construcción del prompt del hecho, en la costura: dos copias son la receta
+     * para que `SESSION` y el facade narren la misma acción de distinto modo.
+     */
+    @Test
+    fun `La instruccion de narrar un hecho tiene una sola duena`() {
+        val seam = codeLines("pipeline/session/SpeechCognitionSeam.kt")
+        assertEquals(
+            "Se esperaba una sola construcción del prompt del hecho en la costura.",
+            1,
+            seam.count { it.contains("internal fun factPromptFor(") },
+        )
+        assertTrue(
+            "El prompt del hecho dejó de encargar la acción. Sin «no la vuelvas a ejecutar» el " +
+                "modelo puede repetir la acción que ya ocurrió.",
+            seam.any { it.contains("no la vuelvas a ejecutar") },
+        )
+
+        val root = sourceRoot()
+            ?: throw IllegalStateException(
+                "No se localizó el fuente de la app; fije -Dfifo.source.root o FIFO_SOURCE_ROOT.",
+            )
+        val copias = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.flatMap { file ->
+            val nombre = file.relativeTo(root).path.replace('\\', '/')
+            file.readText().lines()
+                .filter { line ->
+                    line.contains("no la vuelvas a ejecutar") &&
+                        !line.trim().startsWith("*") && !line.trim().startsWith("//")
+                }
+                .map { nombre }
+        }.distinct().toList()
+        assertEquals(
+            "La instrucción de narrar un hecho se copió en más de un fuente: $copias. Vive en la " +
+                "costura para que los dos caminos la compartan (issue #46).",
+            listOf("pipeline/session/SpeechCognitionSeam.kt"),
+            copias,
+        )
+    }
+
+    /**
+     * Las tres ramas que no pasan por una skill tampoco quedan fuera de la ristra. Si el
+     * agente no ve que ya confirmó o canceló una ruta, no reconoce el patrón cuando la
+     * persona lo pide dos veces y repite la acción (#46 4d, ADR-0051).
+     */
+    @Test
+    fun `Las acciones del router sin herramienta dejan rastro en la ristra`() {
+        val router = codeLines("skills/VoiceIntentRouter.kt")
+        val anotadas = router.filter { it.contains("recordAction(\"") }
+        assertEquals(
+            "Se esperaban las tres ramas del router que anotan su acción: modo continuo, " +
+                "confirmar un destino y cancelar la ruta. Quedaron: $anotadas",
+            3,
+            anotadas.size,
+        )
+        assertTrue(
+            "El registro dejó de inyectarse desde el grafo: el router escribe estado global por " +
+                "su cuenta o ya no deja rastro.",
+            codeLines("skills/FifoSkillRegistry.kt").any {
+                it.contains("graph.interactions.recordAction(name, InteractionOrigin.FAST_PATH, args)")
+            },
         )
     }
 
