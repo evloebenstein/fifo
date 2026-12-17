@@ -127,6 +127,13 @@ class FifoSkillRegistry(
             identity = graph.identity,
             relationalGraph = graph.relationalGraph
         ))
+        // La única mano que manda mensajes. No recibe `identity`: sin perfil no hay
+        // contacto de emergencia al que caerle un SMS (#46).
+        registerSkill(SendSmsSkill(
+            relationalGraph = graph.relationalGraph,
+            contacts = graph.contactSource,
+            smsSender = graph.smsSender
+        ))
         registerSkill(PhoneDeviceControlSkill(
             context = context,
             device = graph.device

@@ -36,6 +36,9 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- Mensajes de texto: `send_sms` es la única mano que manda SMS y exige consentimiento explícito -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+
     <!-- Control de linterna (cámara) para iluminación nocturna de adultos mayores -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

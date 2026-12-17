@@ -383,14 +383,15 @@ Fifo cuenta con un sistema de **Skills (Herramientas / Function Calling)** que l
 * **Respuesta hablada de Fifo:**  
   *"He buscado las farmacias más cercanas a su domicilio y le he dejado el mapa abierto en el teléfono con la ruta más directa."*
 
-#### 📞 4. `PhoneCallSkill` (Llamadas: la única mano que marca)
-* **Objetivo:** Conectar de inmediato con seres queridos o servicios de urgencia sin necesidad de marcar números.
+#### 📞 4. Llamadas y mensajes (`PhoneCallSkill`, `SendSmsSkill`)
+* **Objetivo:** Conectar de inmediato con seres queridos o servicios de urgencia sin necesidad de marcar números, y mandar un mensaje de texto cuando la persona lo pide.
 * **Funciones:** `manage_phone_call(action, contact_name, phone_number)`, con `action` en `answer` / `hangup` / `status` / `call`:
   * `call`: marca por `Intent.ACTION_DIAL`. El número dictado por la persona manda; si no viene, se resuelve el contacto por `RelationalGraphModule.findContactByRoleOrName()` o por la libreta del teléfono (`ContactsContract`), y solo entonces cae al contacto de emergencia del perfil. Los números de urgencia 131 (SAMU), 132 (Bomberos) y 133 (Carabineros) se reconocen por nombre.
   * `answer` / `hangup` / `status`: delegan en `CallStateCoordinator` (el estado de la llamada no vive en la skill) y publican la identificación por `CallRemotePort` (ADR-0051, ADR-0053).
   * Cada evento de llamada entra al backend por `CallRemotePort.logCallEvent`.
-* **Respuesta hablada de Fifo:** la redacta el modelo con el hecho ya ejecutado delante (regla 1, #46): no hay frases enlatadas en esta skill.
-* **Mensaje de texto: no existe todavía.** Ninguna skill manda SMS hoy. `send_checkin_sms` quedó documentado aquí como promesa sin implementación y se retira de este mapa; la unidad de SMS real (`SmsManager` + permiso `SEND_SMS` + consentimiento explícito) es trabajo pendiente de #46. Mientras no exista, la guarda `Fifo no promete un SMS que no puede mandar` de `GroqToolCatalogParityTest` se mantiene: ni el catálogo ni el prompt ofrecen SMS. Cuando aparezca un `SmsManager` real, esa guarda hay que reemplazarla por una que exija la herramienta publicada y el consentimiento.
+* **Respuesta hablada de Fifo:** la redacta el modelo con el hecho ya ejecutado delante (regla 1, #46): no hay frases enlatadas en ninguna de las dos skills.
+* **Mensaje de texto:** `send_sms(contact_name, phone_number, message, has_explicit_consent)` es la única mano que manda SMS (`SendSmsSkill`). El destino es el número dictado por la persona —que manda sobre el nombre— o se resuelve con la resolución compartida (`RelationalGraphModule.findContactByRoleOrName()` y libreta del teléfono por `ContactSourcePort`). El módem entra por `SmsSenderPort`, con `AndroidSmsSender` como único dueño de `SmsManager` y permiso `SEND_SMS` pedido en el arranque. **No hay último recurso:** si ningún candidato tiene número, no se manda a nadie —a diferencia de marcar, que cae al contacto de emergencia del perfil— porque un SMS le llega a una persona de verdad; la skill ni siquiera recibe `UserIdentityModule`. `has_explicit_consent` es `required` y se comprueba antes que el destino. `SENT` significa que el módem aceptó el mensaje, no que se entregó: no hay acuse de recibo. `spokenFeedback` sale vacío también en el fallo y ningún SMS se registra en el backend (ADR-0060).
+* **Historial:** `send_checkin_sms` se documentó aquí durante un rato como promesa sin implementación; nunca tuvo código. La guarda `Fifo no promete un SMS que no puede mandar` de `GroqToolCatalogParityTest` se reemplazó por `la mano del SMS esta publicada y exige consentimiento`, `una sola mano manda un SMS` y `el SMS no tiene ultimo recurso`.
 
 #### 💾 5. `ProfileDatabaseSkill` (Mutaciones de Perfil y Comunidad)
 * **Objetivo:** Guardar en la base de datos cada dato personal y gusto aprendido en la conversación.
@@ -491,6 +492,20 @@ Fifo cuenta con un sistema de **Skills (Herramientas / Function Calling)** que l
         "phone_number": { "type": "string", "description": "Número dictado por la persona cuando no está en la libreta (ej: '+56 9 8765 4321'). Si viene, es el destino: no se busca ni se cae al contacto de emergencia." }
       },
       "required": ["action"]
+    }
+  },
+  {
+    "name": "send_sms",
+    "description": "Envía un mensaje de texto (SMS) desde el teléfono a una persona: el destino es el número dictado por la persona o un nombre buscado en el grafo relacional y en la libreta. Exige consentimiento explícito de la persona.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "contact_name": { "type": "string", "description": "Persona a la que se envía el mensaje (ej: 'hija Carmen', 'mamá', 'doctor')" },
+        "phone_number": { "type": "string", "description": "Número dictado por la persona. Si viene, es el destino: no se busca a nadie y no se cae a otro número." },
+        "message": { "type": "string", "description": "Texto exacto del mensaje a enviar, tal como la persona lo pidió" },
+        "has_explicit_consent": { "type": "boolean", "description": "true solo si la persona pidió enviar este mensaje en voz alta; nunca presuponerlo" }
+      },
+      "required": ["message", "has_explicit_consent"]
     }
   },
   {

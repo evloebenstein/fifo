@@ -60,6 +60,14 @@ class GroqToolCatalogParityTest {
     /** Los argumentos que cada skill lee literalmente de `args`. */
     private fun reads(name: String) = byName[name]?.argsRead ?: emptySet()
 
+    /**
+     * El fuente sin comentarios. Las guardas de "una sola mano" miden lo que se ejecuta, no lo
+     * que se explica: un KDoc que nombra `SmsManager` o `emergencyContact` para contar por qué no
+     * se usa no convierte a ese archivo en dueño de la mano.
+     */
+    private fun codeWithoutComments(text: String): String =
+        text.replace(Regex("/\\*[\\s\\S]*?\\*/"), "").replace(Regex("//[^\\n]*"), "")
+
     @Test
     fun `el fuente de cada skill esta realmente disponible`() {
         assertTrue(
@@ -233,18 +241,60 @@ class GroqToolCatalogParityTest {
     }
 
     @Test
-    fun `Fifo no promete un SMS que no puede mandar`() {
-        val catalogo = GroqToolCatalog().getCompactToolsJson(SkillSchemasFromSource.skills())
-        val prompt = SkillSchemasFromSource.sourceOf("network/GroqDialogClient.kt")
-        assertFalse("El catálogo volvió a publicar SMS: $catalogo", catalogo.contains("sms", ignoreCase = true))
-        assertFalse("El prompt volvió a ofrecer SMS", prompt.contains("SMS"))
-        val sinMano = SkillSchemasFromSource.skillDir()
-            .listFiles { f: java.io.File -> f.extension == "kt" }!!
-            .none { it.readText().contains("SmsManager") }
+    fun `la mano del SMS esta publicada y exige consentimiento`() {
         assertTrue(
-            "Si aparece un SmsManager real, esta guarda hay que reemplazarla por la herramienta que lo use; " +
-                "mientras no exista, anunciar SMS hace que Fifo prometa un envío imposible.",
-            sinMano,
+            "`send_sms` desapareció del catálogo: SendSmsSkill existe y registró, pero el modelo no la " +
+                "ve. Una mano invisible para el modelo es una capacidad que no existe.",
+            publishedNames().contains("send_sms"),
+        )
+        assertTrue(
+            "El consentimiento del SMS se volvió inalcanzable: si `has_explicit_consent` no se publica, " +
+                "la puerta es inatravesable y Fifo nunca manda nada.",
+            props("send_sms").contains("has_explicit_consent"),
+        )
+        assertTrue(
+            "La pista de consentimiento tiene que decir que lo pidió la persona en voz alta",
+            GroqToolCatalog().hintsFor("send_sms")["has_explicit_consent"]?.contains("voz alta") == true,
+        )
+        assertEquals(
+            "Sin mensaje y sin consentimiento no hay SMS que mandar",
+            setOf("message", "has_explicit_consent"),
+            required("send_sms"),
+        )
+    }
+
+    @Test
+    fun `una sola mano manda un SMS`() {
+        val raiz: File = SkillSchemasFromSource.skillDir().parentFile
+            ?: throw IllegalStateException("SkillSchemasFromSource no encontró la raíz de fuentes")
+        val modems = raiz.walkTopDown()
+            .filter { it.extension == "kt" }
+            .filter { codeWithoutComments(it.readText()).contains("SmsManager") }
+            .map { it.name }
+            .sorted()
+            .toList()
+        assertEquals(
+            "Más de una pieza toca `SmsManager`: $modems. El módem tiene un solo dueño, " +
+                "`data/sms/AndroidSmsSender.kt`, detrás de `SmsSenderPort`; la skill decide si manda y el " +
+                "adaptador decide cómo. Dos manos se repartirían el permiso y el consentimiento.",
+            listOf("AndroidSmsSender.kt"),
+            modems,
+        )
+    }
+
+    @Test
+    fun `el SMS no tiene ultimo recurso`() {
+        val code = codeWithoutComments(SkillSchemasFromSource.sourceOf("skills/SendSmsSkill.kt"))
+        assertFalse(
+            "SendSmsSkill lee el contacto de emergencia del perfil. Marcar puede caer ahí porque abrir el " +
+                "marcador no envía nada por su cuenta; un SMS le llegaría a otra persona de verdad.",
+            code.contains("emergencyContact"),
+        )
+        assertFalse(
+            "SendSmsSkill recibe el módulo de identidad: sin perfil no hay último recurso al que caer. Si " +
+                "alguien lo vuelve a inyectar, esta guarda y la de arriba son lo único que queda del " +
+                "reglamento. El comportamiento lo mide `SendSmsSkillTest`.",
+            code.contains("UserIdentityModule"),
         )
     }
 }

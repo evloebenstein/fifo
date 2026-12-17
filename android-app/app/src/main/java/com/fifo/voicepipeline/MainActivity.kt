@@ -234,6 +234,11 @@ class MainActivity : ComponentActivity() {
                 permissions.add(Manifest.permission.ANSWER_PHONE_CALLS)
             }
         }
+        // Mensajería para `send_sms`: sin el permiso el envío devuelve PERMISSION_DENIED y el
+        // modelo lo cuenta, en vez de prometer un SMS que no sale.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.SEND_SMS)
+        }
 
         // Permiso de micrófono para reconocimiento de voz y llamadas manos libres
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
