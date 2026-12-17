@@ -99,11 +99,6 @@ class FifoSkillRegistry(
             navigationManager = navigationManager,
             intentLauncher = { intent -> context.startActivity(intent) }
         ))
-        registerSkill(PhoneCommunicationSkill(
-            context = context,
-            identity = graph.identity,
-            relationalGraph = graph.relationalGraph
-        ))
         registerSkill(ProfileDatabaseSkill(
             session = graph.session,
             identity = graph.identity,
