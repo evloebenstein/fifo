@@ -139,8 +139,8 @@ class PhoneCallSkill(
                 } else {
                     SkillResult(
                         success = false,
-                        spokenFeedback = "No hay llamadas sonando.",
-                        data = mapOf("action" to "answer", "status" to "no_call")
+                        spokenFeedback = "",
+                        data = mapOf("action" to "answer", "status" to "no_call", "error" to "no_ringing_call")
                     )
                 }
             }
@@ -342,7 +342,8 @@ class PhoneCallSkill(
             else -> {
                 SkillResult(
                     success = false,
-                    spokenFeedback = "No pude determinar la acción de llamada solicitada."
+                    spokenFeedback = "",
+                    data = mapOf("action" to action, "error" to "action_unrecognized")
                 )
             }
         }

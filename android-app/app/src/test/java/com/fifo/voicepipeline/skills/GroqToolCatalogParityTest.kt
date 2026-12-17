@@ -213,8 +213,8 @@ class GroqToolCatalogParityTest {
         val atendida = setOf("call", "answer", "hangup", "status")
         for (inventada in listOf("make_call", "end_call")) {
             assertFalse(
-                "manage_phone_call sigue prometiendo $inventada, que PhoneCallSkill no atiende y termina en " +
-                    "la locución «No pude determinar la acción de llamada solicitada»: $desc",
+                "manage_phone_call sigue prometiendo $inventada, que PhoneCallSkill no atiende y cae en el " +
+                    "`else` de action_unrecognized (#46 5a: el fallo viaja como hecho, lo narra el modelo): $desc",
                 desc.contains(inventada),
             )
         }

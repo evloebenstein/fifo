@@ -349,9 +349,17 @@ REGLAS:
                         skillRegistry.executeSkill(toolName, argsMap)
                     } catch (e: Exception) {
                         Log.e(TAG, "Error ejecutando skill '$toolName': ${e.message}", e)
+                        // Misma forma que el embudo de `FifoSkillRegistry`: dos autoridades
+                        // escribiendo dos oraciones distintas para el mismo fallo hacen que la
+                        // respuesta dependa de cuál capturó la excepción.
                         SkillResult(
                             success = false,
-                            spokenFeedback = "No se pudo completar la acción en este momento."
+                            spokenFeedback = "",
+                            data = mapOf(
+                                "skill" to toolName,
+                                "error" to "skill_exception",
+                                "detail" to (e.javaClass.simpleName ?: "Exception"),
+                            )
                         )
                     }
 
@@ -370,8 +378,11 @@ REGLAS:
                             // Contexto de telefonía y relaciones
                             "action", "status", "caller", "caller_name", "phone",
                             "relationship", "recent_context", "suggested_followup", "notes",
-                            // Contexto de control de hardware
+                            // Contexto de hardware
                             "feature", "state", "battery_level", "is_charging", "time_formatted", "volumePercent",
+                            // El hecho del fallo (#46 5a): sin estas tres el modelo recibe
+                            // `success = false` sin nada que narrar y rellena el hueco solo.
+                            "skill", "error", "detail",
                             // Contexto y necesidad de navegación
                             "street", "road", "turn", "blocks", "app_used",
                             "needs_destination", "purpose_type", "route_active",

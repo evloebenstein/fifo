@@ -3,6 +3,7 @@ package com.fifo.voicepipeline.pipeline.session
 import com.fifo.voicepipeline.audio.VadProcessor
 import com.fifo.voicepipeline.data.memory.InMemoryConversationJournal
 import com.fifo.voicepipeline.data.memory.InMemorySessionMemoryConsolidator
+import com.fifo.voicepipeline.data.model.DialogTurn
 import com.fifo.voicepipeline.data.session.InteractionLedger
 import com.fifo.voicepipeline.data.session.InteractionOrigin
 import com.fifo.voicepipeline.skills.SkillResult
@@ -251,6 +252,66 @@ class VoiceSessionFastPathTest {
         assertTrue(
             "VoiceSessionPipeline no conecta fastPath con tryExecuteVoiceIntent: el camino mecánico queda apagado en SESSION",
             wiring.containsMatchIn(source)
+        )
+    }
+
+    /**
+     * Un fallo del teléfono no es un estado de fallback: lo narra el modelo con el hecho,
+     * y el encargo tiene que decir que **no** quedó hecho (#46 5a). Con el prompt del éxito
+     * —«informa que ya quedó hecho»— Fifo le afirmarían a la persona lo contrario de lo
+     * que pasó.
+     */
+    @Test
+    fun testFailedMechanicalActionIsNarratedAsAFailure() = runTest(testDispatcher) {
+        val s = session(fastPath = { text ->
+            seamCalls += text
+            SkillResult(
+                success = false,
+                spokenFeedback = "",
+                data = mapOf(
+                    "feature" to "flashlight",
+                    "state" to "on",
+                    "error" to "torch_failed",
+                    "detail" to "CameraAccessException",
+                )
+            )
+        })
+
+        s.processUserUtterance("Fifo prende la linterna")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, cognition.receivedQueries.size)
+        val prompt = cognition.receivedQueries.single()
+        assertTrue("el hecho del fallo no llegó al modelo: $prompt", prompt.contains("error=torch_failed"))
+        assertTrue("se perdió la razón del fallo: $prompt", prompt.contains("detail=CameraAccessException"))
+        assertTrue(
+            "el prompt de un fallo encargó informar que quedó hecho: $prompt",
+            prompt.contains("no pudo completarla") && !prompt.contains("ya quedó hecho")
+        )
+        assertTrue("un fallo autoriza re-ejecutar la acción: $prompt", prompt.contains("no la vuelvas a ejecutar"))
+        assertEquals(listOf(cognition.responseToReturn), outbound.spoken)
+    }
+
+    /**
+     * Sin modelo no hay hecho que narrar y el turno cae al fallback tipado, no al silencio.
+     * Es el único caso en que la regla 1 admite una oración escrita.
+     */
+    @Test
+    fun testFailedFactWithoutModelFallsBackToTheTypedTurn() = runTest(testDispatcher) {
+        cognition.failureToReturn = DialogTurn.Unavailable(DialogTurn.Reason.NETWORK)
+        val s = session(fastPath = { text ->
+            seamCalls += text
+            SkillResult(success = false, spokenFeedback = "", data = mapOf("error" to "no_camera_service"))
+        })
+
+        s.processUserUtterance("Fifo prende la linterna")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, outbound.spoken.size)
+        assertEquals(
+            "el turno se anotó como resuelto cuando el modelo no respondió",
+            true,
+            journal.all().single().needsRepair
         )
     }
 
