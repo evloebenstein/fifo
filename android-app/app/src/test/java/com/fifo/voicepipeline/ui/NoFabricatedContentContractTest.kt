@@ -261,6 +261,42 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * La superficie de despacho del fast-path está cerrada. Los ocho `executeSkill(...)`
+     * estaban verificados a mano; esta guarda fija lo que la mano revisaba.
+     *
+     * Importa porque el fast-path corre **sin el modelo**: lo que despacha una rama acá se
+     * ejecuta sin consentimiento hablado, sin redacción y sin que el agente reconozca la
+     * intención más allá de la frase. Un `send_sms` en el router mandaría un texto
+     * fabricando el consentimiento que exige ADR-0060, y una perilla nueva encendería
+     * hardware que el modelo no sabe que pidió.
+     */
+    @Test
+    fun `el fast-path solo despacha las manos mecánicas cerradas`() {
+        val despachos = dispatchedHands(codeWithoutComments("skills/VoiceIntentRouter.kt"))
+        assertEquals(
+            "La superficie de despacho del fast-path cambió (${despachos.size} sitios): " +
+                "${despachos.sorted()}. El conjunto cerrado es `control_device_hardware` " +
+                "(battery/flashlight/time/volume), `find_fifo_device` y `manage_phone_call` " +
+                "(answer/hangup/status). El fast-path corre sin el modelo: una mano añadida aquí se " +
+                "ejecuta sin consentimiento, sin redacción y sin que el agente vea la intención, y " +
+                "`send_sms` saltaría `has_explicit_consent` (ADR-0060). Si la orden es mecánica de " +
+                "verdad, sumala a esta lista con su motivo; si necesita juicio, dejala que la " +
+                "despache el modelo con la herramienta publicada.",
+            listOf(
+                "control_device_hardware:battery",
+                "control_device_hardware:flashlight",
+                "control_device_hardware:time",
+                "control_device_hardware:volume",
+                "find_fifo_device:-",
+                "manage_phone_call:answer",
+                "manage_phone_call:hangup",
+                "manage_phone_call:status",
+            ),
+            despachos.sorted(),
+        )
+    }
+
     // ── 2. comportamiento ──────────────────────────────────────────────
 
     @Test
@@ -437,6 +473,51 @@ class NoFabricatedContentContractTest {
         readSource(relative).lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("//") && !it.startsWith("/*") && !it.startsWith("*") }
+
+    /**
+     * El fuente sin comentarios. Las guardas de contrato miden lo que se ejecuta, no lo que
+     * se explica: el KDoc del router nombra `executeSkill` y `recordAction` para contar lo
+     * que cada rama hace.
+     */
+    private fun codeWithoutComments(relative: String): String =
+        readSource(relative)
+            .replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
+            .replace(Regex("//[^\\n]*"), "")
+
+    /**
+     * Cada `executeSkill(...)` del fuente como `mano:perilla`, en el orden en que aparece.
+     *
+     * Recorre con profundidad de paréntesis en vez de por líneas: el despacho de la linterna
+     * ocupa varias líneas y su `state` trae un `if (…)`, así que una ventana fija o un regex
+     * de una línea se come la mitad del argumento y la guarda pasa con el conjunto equivocado.
+     */
+    private fun dispatchedHands(code: String): List<String> {
+        val out = mutableListOf<String>()
+        var from = 0
+        while (from < code.length) {
+            val start = code.indexOf("executeSkill(", from)
+            if (start < 0) break
+            val open = code.indexOf('(', start)
+            var depth = 0
+            var end = open
+            while (end < code.length) {
+                when (code[end]) {
+                    '(' -> depth++
+                    ')' -> depth--
+                }
+                end++
+                if (depth == 0) break
+            }
+            val call = code.substring(start, end)
+            val mano = Regex("\"([a-z_]+)\"")
+                .find(call.substringAfter("executeSkill("))?.groupValues?.get(1) ?: "?"
+            val perilla = Regex("\"(action|feature)\"\\s+to\\s+\"([a-z_]+)\"")
+                .find(call)?.groupValues?.get(2) ?: "-"
+            out += "$mano:$perilla"
+            from = end
+        }
+        return out
+    }
 
     /**
      * Líneas que escriben [accessor] en la UI fuera de cualquier
