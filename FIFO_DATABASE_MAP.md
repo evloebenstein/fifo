@@ -383,13 +383,14 @@ Fifo cuenta con un sistema de **Skills (Herramientas / Function Calling)** que l
 * **Respuesta hablada de Fifo:**  
   *"He buscado las farmacias más cercanas a su domicilio y le he dejado el mapa abierto en el teléfono con la ruta más directa."*
 
-#### 📞 4. `PhoneCommunicationSkill` (Llamadas y Mensajes de Tranquilidad)
+#### 📞 4. `PhoneCallSkill` (Llamadas: la única mano que marca)
 * **Objetivo:** Conectar de inmediato con seres queridos o servicios de urgencia sin necesidad de marcar números.
-* **Funciones:**
-  * `call_contact(contact_name_or_role)`: Inicia una llamada al familiar (hija, hijo) o emergencia (131 SAMU, 132 Bomberos) mediante `Intent.ACTION_DIAL`.
-  * `send_checkin_sms(contact_name, message)`: Envía un mensaje breve a la familia notificando que el usuario se encuentra bien o necesita ayuda.
-* **Respuesta hablada de Fifo:**  
-  *"Llamando de inmediato a su hija Carmen por teléfono."*
+* **Funciones:** `manage_phone_call(action, contact_name, phone_number)`, con `action` en `answer` / `hangup` / `status` / `call`:
+  * `call`: marca por `Intent.ACTION_DIAL`. El número dictado por la persona manda; si no viene, se resuelve el contacto por `RelationalGraphModule.findContactByRoleOrName()` o por la libreta del teléfono (`ContactsContract`), y solo entonces cae al contacto de emergencia del perfil. Los números de urgencia 131 (SAMU), 132 (Bomberos) y 133 (Carabineros) se reconocen por nombre.
+  * `answer` / `hangup` / `status`: delegan en `CallStateCoordinator` (el estado de la llamada no vive en la skill) y publican la identificación por `CallRemotePort` (ADR-0051, ADR-0053).
+  * Cada evento de llamada entra al backend por `CallRemotePort.logCallEvent`.
+* **Respuesta hablada de Fifo:** la redacta el modelo con el hecho ya ejecutado delante (regla 1, #46): no hay frases enlatadas en esta skill.
+* **Mensaje de texto: no existe todavía.** Ninguna skill manda SMS hoy. `send_checkin_sms` quedó documentado aquí como promesa sin implementación y se retira de este mapa; la unidad de SMS real (`SmsManager` + permiso `SEND_SMS` + consentimiento explícito) es trabajo pendiente de #46. Mientras no exista, la guarda `Fifo no promete un SMS que no puede mandar` de `GroqToolCatalogParityTest` se mantiene: ni el catálogo ni el prompt ofrecen SMS. Cuando aparezca un `SmsManager` real, esa guarda hay que reemplazarla por una que exija la herramienta publicada y el consentimiento.
 
 #### 💾 5. `ProfileDatabaseSkill` (Mutaciones de Perfil y Comunidad)
 * **Objetivo:** Guardar en la base de datos cada dato personal y gusto aprendido en la conversación.
@@ -480,14 +481,16 @@ Fifo cuenta con un sistema de **Skills (Herramientas / Function Calling)** que l
     }
   },
   {
-    "name": "call_contact",
-    "description": "Inicia una llamada telefónica a un familiar o servicio de urgencia.",
+    "name": "manage_phone_call",
+    "description": "Gestiona llamadas telefónicas del celular por voz: contesta llamadas entrantes en altavoz ('answer'), cuelga o rechaza llamadas ('hangup'), consulta quién está llamando ('status') o inicia una llamada hacia un contacto ('call').",
     "input_schema": {
       "type": "object",
       "properties": {
-        "contact_name_or_role": { "type": "string", "description": "Nombre del contacto (ej: 'hija Carmen', 'SAMU 131')" }
+        "action": { "type": "string", "enum": ["answer", "hangup", "status", "call"], "description": "Acción a realizar con la llamada" },
+        "contact_name": { "type": "string", "description": "Nombre de la persona o servicio de emergencia cuando la acción es 'call' (ej: 'hija Carmen', 'SAMU 131')" },
+        "phone_number": { "type": "string", "description": "Número dictado por la persona cuando no está en la libreta (ej: '+56 9 8765 4321'). Si viene, es el destino: no se busca ni se cae al contacto de emergencia." }
       },
-      "required": ["contact_name_or_role"]
+      "required": ["action"]
     }
   },
   {
@@ -642,7 +645,7 @@ Fifo **únicamente extrae y registra de forma autónoma y proactiva**:
     1. Fifo responde con máxima empatía, serenidad, contención emocional y respeto absoluto.
     2. Fifo ofrece de forma prudente activar ayuda o contactar a su persona de máxima confianza (familiar tutor / hija) o a un canal oficial especializado de asistencia a personas mayores (ej. SENAMA Fono Mayor 800 400 035 en Chile, SAMU 131 o canal de apoyo a víctimas):  
        *"Lamento profundamente lo que me está contando y su bienestar y seguridad son lo más importante para mí. Quiero que se sienta en un lugar protegido. ¿Me autoriza a contactar a su hija Carmen o a comunicarnos con un servicio de ayuda confidencial para apoyarle?"*
-    3. Solo con el **consentimiento claro y voluntario** de la persona, Fifo facilita el contacto telefónico de emergencia mediante `PhoneCommunicationSkill`.
+    3. Solo con el **consentimiento claro y voluntario** de la persona, Fifo facilita el contacto telefónico de emergencia mediante `PhoneCallSkill` (`manage_phone_call`, acción `call`).
 
 ---
 

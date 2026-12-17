@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Paridad entre el catálogo de herramientas y las manos reales (#46 unidades 3c y 3d).
@@ -22,7 +23,7 @@ import org.junit.Test
  * guardas cortan los dos sentidos de la deriva y el modo de fallo:
  * - `publicado -> leído`: un parámetro que la skill descarta no debe estar en el prompt.
  * - `leído -> publicado`: una mano real no puede quedar invisible para el modelo.
- * - `registrada -> publicada`: una skill nueva entra al catálogo o se excluye escribiendo por qué.
+ * - `registrada -> publicada`: toda mano registrada se publica; no hay lista de excepciones.
  *
  * Hasta dónde llegan: se lee el **JSON real** del catálogo y el fuente de cada skill, pero no se
  * instancia nada — las skills necesitan `Context` y el módulo no tiene Robolectric ni Mockito.
@@ -30,12 +31,6 @@ import org.junit.Test
  * `startActivity` mal, escapan.
  */
 class GroqToolCatalogParityTest {
-
-    /** Manos registradas que se dejan fuera a propósito, con su razón. */
-    private val excluidas = mapOf(
-        "call_contact" to "solapa con manage_phone_call: dos herramientas marcando un número " +
-            "invitan al modelo a elegir la que no tiene manos de llamada entrante",
-    )
 
     private val declared = SkillSchemasFromSource.declared()
     private val byName = declared.associateBy { it.name }
@@ -117,25 +112,38 @@ class GroqToolCatalogParityTest {
     }
 
     @Test
-    fun `toda skill registrada se publica o se excluye con razon`() {
+    fun `toda skill registrada se publica`() {
         val registradas = declared.filter { it.registered }.map { it.name }.toSet()
-        val sinDecidir = registradas - publishedNames().toSet() - excluidas.keys
+        val invisibles = registradas - publishedNames().toSet()
         assertTrue(
-            "Skills registradas que no están en el catálogo ni en la lista de excluidas: $sinDecidir. " +
-                "Añádelas a `specs` o decláralas en `excluidas` con su motivo.",
-            sinDecidir.isEmpty(),
+            "Skills registradas que el modelo no ve: $invisibles. Una mano invisible para el modelo es " +
+                "una capacidad que no existe. Si solapa con otra, borrá la mano duplicada en vez de " +
+                "esconderla: `call_contact` estaba excluida del catálogo por solapar con " +
+                "`manage_phone_call`, y se borró (#46).",
+            invisibles.isEmpty(),
         )
         val publicadasSinSkill = publishedNames().filter { n -> declared.none { it.name == n && it.registered } }
         assertTrue(
             "El catálogo anuncia herramientas cuya skill no está registrada: $publicadasSinSkill",
             publicadasSinSkill.isEmpty(),
         )
-        val excluidasPublicadas = publishedNames().filter { it in excluidas }
-        assertTrue(
-            "Herramientas declaradas como excluidas pero publicadas igual: $excluidasPublicadas. Si la " +
-                "exclusión ya no tiene sentido, borrá la entrada de `excluidas` con su razón; si sigue " +
-                "teniendo, no se publica.",
-            excluidasPublicadas.isEmpty(),
+    }
+
+    @Test
+    fun `una sola mano marca un numero`() {
+        val dianas = SkillSchemasFromSource.skillDir()
+            .listFiles { f: File -> f.extension == "kt" }
+            ?.filter { it.readText().contains("ACTION_DIAL") }
+            ?.map { it.name }
+            ?.sorted()
+            ?: emptyList()
+        assertEquals(
+            "Más de una skill marca un número con `Intent.ACTION_DIAL`: $dianas. Dos manos que marcan " +
+                "se reparten el destino y la que pierde trae menos manos: sin la libreta del teléfono, " +
+                "sin el número dictado por la persona y sin el registro de la llamada. La dueño es " +
+                "`PhoneCallSkill` (`manage_phone_call`); la duplicada `call_contact` se borró por eso.",
+            listOf("PhoneCallSkill.kt"),
+            dianas,
         )
     }
 

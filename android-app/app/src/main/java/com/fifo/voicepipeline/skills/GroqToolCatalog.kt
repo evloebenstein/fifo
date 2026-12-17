@@ -25,9 +25,10 @@ import com.google.gson.JsonParser
  *   rebasar los 7.000 ITPM de Groq. Las descripciones de propiedad largas del schema se quedan
  *   fuera a propósito: duplican la descripción de la herramienta y cuestan ~2x el bloque.
  *
- * Dos manos registradas se dejan de publicar deliberadamente (`call_contact`, que solapa con
- * `manage_phone_call`). Esa lista de excepciones la fija `GroqToolCatalogParityTest` con su
- * razón, no el código: si alguien añade una skill y se olvida de publicarla, la guarda revienta.
+ * Toda mano registrada se publica: no hay excepciones. La que solapaba (`call_contact`, que
+ * marcaba un número con menos manos que `manage_phone_call`) se borró en vez de esconderse.
+ * Si alguien añade una skill y se olvida de publicarla, `GroqToolCatalogParityTest` revienta:
+ * una mano invisible para el modelo es una capacidad que no existe.
  */
 class GroqToolCatalog {
 
