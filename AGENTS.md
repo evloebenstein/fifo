@@ -69,10 +69,11 @@ Estas reglas son invariantes de Fifo. Si un cambio las rompe, el cambio está ma
 
 ## Política de locución
 
-- **Una sola autoridad léxica:** `UtterancePolicy` (`pipeline/session/UtterancePolicy.kt`, ADR-0042) decide invocación, consulta, saludo, silencio, sueño, eco, pregunta y control de llamada. `TurnOrchestrator` y el facade legacy delegan; no agregues listas, regex o frases nuevas en ninguno de los dos.
+- **Una sola autoridad léxica:** `UtterancePolicy` (`pipeline/session/UtterancePolicy.kt`, ADR-0042) decide invocación, consulta, saludo, silencio, sueño, eco, pregunta, si una transcripción alcanza para abrir turno y control de llamada. `TurnOrchestrator` y el facade legacy delegan; no agregues listas, regex o frases nuevas en ninguno de los dos.
+- **La usabilidad del turno es estructural, no léxica.** `isUsableTranscript()` pide al menos una palabra pronunciable (con vocal y sin cuatro consonantes seguidas) o un número; no consulta diccionarios. `SpanishCoherenceValidator` se borró con su glosario de 424 palabras, sus 49 comandos y sus cinco aclaraciones —que nunca se locutaban—: era una segunda autoridad y medido sobre 30 frases reales descartaba «ponme boleros» mientras retenía «Shutterstock» (issue #46, regla 1). Lo que una regla estructural no puede juzgar —sentido, idioma, si la frase es un disparate— lo juzga el modelo.
 - **La política clasifica, no redacta.** No devuelve oraciones para hablar ni conoce TTS, Android o el pipeline. La respuesta la sigue componiendo el LLM.
 - **El estado entra como parámetro.** `isEcho()` recibe la frase hablada y si Fifo espera respuesta; no leas `StateFlow` ni estado mutable dentro de la política.
-- **Pruebas de verdad:** `UtterancePolicyTest` es la tabla de verdad; `TurnOrchestratorTest` y `VoiceSessionTest` cubren la integración.
+- **Pruebas de verdad:** `UtterancePolicyTest` es la tabla de verdad; `TurnOrchestratorTest` y `VoiceSessionTest` cubren la integración; `NoFabricatedContentContractTest` impide que la autoridad léxica y sus frases enlatadas vuelvan.
 
 ## Invocación (cascada acústica + léxica)
 

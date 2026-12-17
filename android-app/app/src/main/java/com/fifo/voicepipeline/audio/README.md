@@ -16,7 +16,6 @@ aquí: pertenece a `pipeline/session/CaptureArbiter` y `SpeechSegmenter`.
 | [`NativeSpeechRecognizer.kt`](NativeSpeechRecognizer.kt) | Envuelve `SpeechRecognizer` de Android. Solo se usa en rutas sin STT de nube; `CaptureArbiter` lo detiene antes de una llamada. |
 | [`PcmBuffer.kt`](PcmBuffer.kt) | Buffer circular PCM y construcción de WAV 16 kHz mono para STT. |
 | [`PhoneMicRecorder.kt`](PhoneMicRecorder.kt) | Grabadora de `AudioRecord`. Es `internal` y **solo** puede ser usada por `AndroidCaptureHardware`/`CaptureArbiter`; nunca directamente por la sesión, UI o servicio. |
-| [`SpanishCoherenceValidator.kt`](SpanishCoherenceValidator.kt) | Filtro de alucinaciones de Whisper y ruido sin estructura oracional. |
 | [`TextSanitizer.kt`](TextSanitizer.kt) | Limpia acotaciones, Markdown, emojis y prefijos antes de enviar texto al TTS. |
 | [`VadProcessor.kt`](VadProcessor.kt) | Detector de actividad de voz por energía y zero-crossing rate. Es una primitiva reutilizada por `SpeechSegmenter`. |
 

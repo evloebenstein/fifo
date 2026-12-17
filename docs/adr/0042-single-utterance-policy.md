@@ -1,6 +1,6 @@
 # ADR-0042: Una sola política léxica para invocación, silencio, eco y llamada
 
-**Status:** Accepted
+**Status:** Accepted — enmendado 2026-12-16 (unidad 4c: la usabilidad del turno entra en la política y SpanishCoherenceValidator se borra)
 
 **Date:** 2026-10-26
 
@@ -151,3 +151,83 @@ La respuesta hablada sigue siendo responsabilidad del LLM (ADR-0039 y ADR-0040).
 - Emulador (debug, camino `LEGACY`): "Fifo qué hora es" se transcribió, extrajo
   la consulta y respondió por el fast-path de hora; "Fifo cállate" se clasificó
   como silencio y cortó la locución.
+
+
+---
+
+## Enmienda (2026-12-16) — la usabilidad del turno entra en la política y `SpanishCoherenceValidator` se borra (#46 unidad 4c)
+
+**Contexto.** Esta ADR unificó `TurnOrchestrator` y `VoicePipelineManager`, pero dejó
+fuera un tercer diccionario: `audio/SpanishCoherenceValidator`, que el facade consultaba
+justo antes de hablar con el modelo, en los dos caminos de entrada (`processUserText` y
+`processUserAudio`). Decidía con:
+
+- 434 palabras en `SPANISH_CORE_LEXICON` (424 distintas tras el `setOf`: artículos, verbos,
+  comercios y marcas de Chile);
+- 49 entradas en `SHORT_VALID_COMMANDS` y 35 en `followUpAffirmations`;
+- 19 regex en `ILLEGAL_PATTERNS`, 17 sufijos (`endsWith` encadenados) y un umbral `score < 0,45`;
+- 5 frases en `CLARIFICATION_RESPONSES`, de las que elegía una con `.random()`.
+
+Nada de eso llegaba a hablar: los dos llamadores leían `isCoherent` y descartaban en
+silencio, así que las cinco aclaraciones eran texto muerto. `followUpAffirmations` también
+lo era —los dos llamadores invocan `validate(query)`, con `isFollowUp = false` por defecto—
+y el objeto no tenía un solo test.
+
+**Medición sobre el filtro (`b8277b0`, la clase todavía en el árbol).** 30 frases reales de
+adulto mayor, 12 respuestas cortas y 11 muestras de ruido o alucinación de Whisper:
+
+| Corpus | descartadas |
+| :--- | :--- |
+| 30 frases reales | 1 — «ponme boleros» (score 0,40) |
+| 12 respuestas cortas | 0 |
+| 11 muestras de ruido | 10 — pero retenía «Shutterstock» |
+
+La primera fila es la que decide. El filtro tiraba una petición real porque «ponme» y
+«boleros» no estaban en la lista, y aceptaba «Shutterstock» porque una palabra con vocales
+pasaba. Un glosario no protege a la persona del ruido: la expone a que Fifo la ignore sin
+decir nada.
+
+**Decisión.**
+
+1. La regla que decide si un audio merece turno pasa a `UtterancePolicy` como
+   `isUsableTranscript()` y es **estructural, no léxica**: una palabra es pronunciable si
+   trae una vocal y no tiene cuatro consonantes seguidas; un número cuenta por sí solo
+   («5» es una respuesta). Basta una palabra así en la frase. Ningún diccionario puede
+   volver a rechazar habla real por vocabulario desconocido.
+2. `resolveWake()` consume esa misma función. Tenía un predicado propio (2+ letras
+   cualesquiera), así que la cascada acústica y el gate del facade decidían distinto sobre
+   el mismo audio: `Kyrkyn` con candidato acústico era `ACOUSTIC_ONLY` en un camino y
+   basura descartable en el otro.
+3. El camino `SESSION` recibe la regla en la ventana de follow-up, barge-in y reparación,
+   donde el turno se acepta sin «Fifo». Era el hueco que el glosario tapaba solo en debug.
+4. Se borra `SpanishCoherenceValidator` con sus cinco aclaraciones y su azar, y `README.md`
+   de `audio/` pierde la fila. Lo que una regla estructural no puede juzgar —otro idioma,
+   sentido, si es una pregunta de verdad— pasa al `SYSTEM_PROMPT` como regla 9
+   («AUDIO DUDOSO»), que encarga la acción y deja que el modelo redacte la repregunta. El
+   fallback hablado sigue siendo `DialogTurn.Unavailable` (ADR-0040), nunca una frase del
+   filtro.
+
+**Consecuencias.**
+
+- Falsos rechazos del corpus: **1/30 → 0/30** (las dos columnas medidas sobre el mismo corpus de 53 muestras). La tabla de verdad queda en
+  `UtterancePolicyTest`; `VoiceSessionTest` cubre la ventana de seguimiento y
+  `NoFabricatedContentContractTest` veta que la autoridad y sus frases vuelvan.
+- Ruido descartado: **10/11 → 6/11**. Se pierden los casos que ninguna regla sin
+  diccionario puede ver: pseudopalabras bien formadas («hvantres», «plif ptof») y prosa
+  inglesa («the rain in spain falls mainly», «Subtitles by Freedom Sound»). Distinguirlos
+  exige conocer el vocabulario, que es justo la autoridad que este ADR niega; ahora los
+  juzga el modelo y solo llegan a él cuando la persona optó por hablar (botón, ventana de
+  seguimiento o escucha continua).
+- El legacy y `SESSION` comparten la regla; desaparece un segundo `normalize()` y su
+  `.random()`.
+- El costo es asimétrico y se acepta: equivocarse hacia el silencio ignora a alguien que
+  habló; equivocarse hacia el modelo gasta un turno y se corrige solo. #46 elige el segundo
+  error.
+
+**Verificación de la enmienda.** Suite dirigida: **161 pruebas / 0 fallos / 0 errores / 0 omitidas**
+(152 en `b8277b0` + 9 nuevas) con `errores_kotlin=0` y 9 ficheros de resultado frescos. Siete
+sondas de mutación —locutar una aclaración, apoyar la regla en una lista de palabras, abandonar
+el filtro en `SESSION`, devolver a la cascada acústica su propio predicado, que el facade decida
+con su lista, que uno de los dos sitios deje de preguntar a la política, y que la regla del audio
+dudoso dicte la oración— murieron las siete por aserción, todas compilando limpio y con el árbol
+restaurado byte a byte (sha256 idéntico).
