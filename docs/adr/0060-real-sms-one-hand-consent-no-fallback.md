@@ -1,6 +1,6 @@
 # ADR-0060: El SMS real — una mano, consentimiento hablado y sin último recurso
 
-**Status:** Accepted
+**Status:** Accepted — enmienda: ADR-0061 eliminó el último recurso de *marcar*
 
 **Date:** 2026-12-16
 
@@ -140,6 +140,9 @@ cambiar cómo se comporta el modelo para ahorrar 621 caracteres. No se hace.
 
 - `PhoneCallSkill` conserva su último recurso para marcar: abrir el marcador no
   envía nada por su cuenta.
+  **Enmienda (ADR-0061): ya no.** Marcar sin destino no llama a nadie; el
+  contacto de emergencia del perfil solo se marca con `emergency_contact=true`
+  pedido en voz alta.
 - Ningún SMS se registra en el backend: no existe `SmsRemotePort` y no se
   inventa uno en esta unidad.
 - El camino `LEGACY` y el router no cambian: `send_sms` no es una acción
@@ -186,6 +189,7 @@ corrida anterior sobreviven a un fallo de compilación, así que el arnés borra
   comprueba antes que el destino.
 - **El SMS no tiene último recurso:** sin destino con número no se envía a nadie.
   Marcar sí puede caer al contacto de emergencia; mandar un texto no.
+  **Enmienda (ADR-0061): marcar tampoco.**
 - **El payload no es la respuesta:** `spokenFeedback` vacío en todos los caminos,
   también en el fallo.
 - **La resolución de personas es la compartida:** un número dictado se normaliza

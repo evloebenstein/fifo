@@ -363,6 +363,49 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * El trinquete de fallos con oración no crece (#46 5b).
+     *
+     * 5a fijó el camino mecánico y los dos embudos; 5b fijó la familia de crisis de
+     * `ProfileDatabaseSkill`, que pasó de 12 oraciones a cero. Lo que queda es una familia
+     * medida de habilidades que sí pasan por el modelo —ahí el payload es pista y respaldo, no
+     * locución directa— y se deja declarada, no ignorada: cada archivo puede seguir con sus
+     * oraciones contadas, pero ninguna nueva entra y una que se corrija tiene que aparecer aquí
+     * con su número.
+     *
+     * Recorre todo el fuente, no solo `skills/`: la medida se hizo sobre el árbol completo.
+     */
+    @Test
+    fun `el trinquete de fallos con oracion no crece`() {
+        val root = sourceRoot()
+        assertTrue("no se localizó el fuente de la app", root != null)
+        val scanned = root!!.walkTopDown().filter { it.isFile && it.name.endsWith(".kt") }.toList()
+        assertTrue("el barrido no encontró ni un archivo Kotlin en ${root.path}", scanned.isNotEmpty())
+
+        val offenders = mutableListOf<String>()
+        for (file in scanned) {
+            val relative = file.relativeTo(root).path.replace('\\', '/')
+            val code = codeWithoutComments(relative)
+            for (block in balancedCalls(code, "SkillResult(")) {
+                if (!block.contains("success = false")) continue
+                val payload = Regex("spokenFeedback\\s*=\\s*\"([^\"]*)\"").find(block)
+                if (payload != null && payload.groupValues[1].isNotBlank()) offenders += relative
+            }
+        }
+        val counts = offenders.groupingBy { it }.eachCount()
+
+        assertEquals(
+            "el trinquete de fallos con oración armada cambió: $counts. La regla es que un fallo " +
+                "devuelve su hecho (`spokenFeedback = \"\"` con `error` y `detail` en `data`) y la " +
+                "oración la compone el modelo. Si corrigió una habilidad de la lista, bájale el " +
+                "conteo aquí; si una nueva apareció, conviértala en hecho en vez de ampliar la lista. " +
+                "Las que quedan son habilidades que pasan por el modelo, donde el payload es pista " +
+                "y respaldo —eso es una decisión pendiente de #46, no un permiso.",
+            TALKING_FAILURE_RATCHET,
+            counts,
+        )
+    }
+
     // ── 2. comportamiento ──────────────────────────────────────────────
 
     @Test
@@ -1296,5 +1339,20 @@ class NoFabricatedContentContractTest {
 
         /** Las claves con las que un fallo se vuelve narrable para el modelo. */
         val FAILURE_FACT_KEYS = setOf("skill", "error", "detail")
+
+        /**
+         * La familia medida que todavía devuelve una oración en un fallo (#46 5b).
+         *
+         * Contado sobre el fuente sin comentarios de `origin/main` después de 5b: 19 fallos con
+         * oración en 5 archivos, de los cuales 12 eran la familia de crisis de
+         * `ProfileDatabaseSkill` (ahora 0). Quedan 7 en 4 habilidades que sí pasan por el modelo.
+         * Un conteo que baje hay que reflejarlo aquí; uno que suba es un fallo sin arreglar.
+         */
+        val TALKING_FAILURE_RATCHET = mapOf(
+            "skills/ContactsSkill.kt" to 2,
+            "skills/NavigationDirectionsSkill.kt" to 1,
+            "skills/ReminderSkill.kt" to 2,
+            "skills/WebSearchSkill.kt" to 2,
+        )
     }
 }
