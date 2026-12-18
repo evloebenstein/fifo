@@ -28,21 +28,34 @@ internal fun dialogPromptFor(query: String): String =
 private val CONTROL_FACT_KEYS = setOf("keep_listening")
 
 /**
- * Cómo se le pide al modelo que narre una acción que el fast-path ya ejecutó (#46 4d).
+ * Cómo se le pide al modelo que narre una acción que el fast-path ya resolvió (#46 4d, #46 5a).
  *
  * El hecho viaja como dato y la instrucción es «no lo vuelvas a ejecutar», nunca «di
  * esto». Vive junto a la costura porque los dos caminos del pipeline la necesitan: una
  * frase escrita por camino termina divergiendo, y aquí no hay frase escrita.
+ *
+ * El encargo depende de si la acción salió: decir «informa que ya quedó hecho» sobre un
+ * resultado `success = false` le ordenaría al modelo mentirle a la persona. Un fallo del
+ * teléfono no es un estado de fallback (no es falta de red ni de cuota), así que también
+ * lo redacta el modelo; la oración plantilla solo suena si el modelo no está, por
+ * [DialogTurn.Unavailable].
  */
 internal fun factPromptFor(query: String, result: SkillResult): String = buildString {
     append(query)
-    append("\nLa app ya ejecutó esta acción en el teléfono: no la vuelvas a ejecutar ni pidas ")
-    append("confirmación. Informa a la persona en una sola frase breve que ya quedó hecho.")
+    if (result.success) {
+        append("\nLa app ya ejecutó esta acción en el teléfono: no la vuelvas a ejecutar ni pidas ")
+        append("confirmación. Informa a la persona en una sola frase breve que ya quedó hecho.")
+    } else {
+        append("\nLa app intentó esta acción en el teléfono y no pudo completarla: no la vuelvas a ")
+        append("ejecutar ni digas que quedó hecha. Comunica en una sola frase breve lo que el hecho ")
+        append("indica, sin inventar un motivo que no esté ahí.")
+    }
     val facts = result.data.entries
         .filterNot { it.key in CONTROL_FACT_KEYS }
         .joinToString(", ") { (key, value) -> "$key=$value" }
     if (facts.isNotBlank()) {
-        append("\nHecho ejecutado: ").append(facts)
+        append(if (result.success) "\nHecho ejecutado: " else "\nLo que la app registró: ")
+        append(facts)
     }
 }
 

@@ -199,3 +199,72 @@ sha256 (los fuentes son CRLF y el modo texto los convierte):
 5. **Una sola construcción del prompt del hecho**, en `SpeechCognitionSeam`.
 6. **El payload de una skill se locuta tal cual.** El hecho sin payload lo narra
    el modelo; ninguna de las dos cosas se omite.
+
+---
+
+## Amendment (#46 unidad 5a) — el fallo también es un hecho
+
+**Status del punto 6:** acotado. Seguir locutando el payload de una skill vale
+para el **éxito**; aplicado a un fallo, la frase la escribió la skill y el modelo
+nunca ve el motivo.
+
+### Qué cambia
+
+1. **`success = false` devuelve `spokenFeedback = ""` con la razón en `data`.**
+   Las manos mecánicas (`control_device_hardware`, `manage_phone_call`,
+   `find_fifo_device`) y los dos embudos (`FifoSkillRegistry`, el `catch`
+   duplicado de `GroqDialogClient`) dejan de armar la oración del fallo. Nueve
+   frases fuera; quedan diecinueve en skills que sí pasan por el modelo, donde el
+   payload ya es hint y no locución.
+2. **`factPromptFor` tiene dos encargos, un solo dueño.** El punto 4 describía una
+   frase: «la app ya ejecutó esta acción… informa que ya quedó hecho». Con un
+   fallo delante, esa encarga habría hecho a Fifo afirmar lo contrario de lo que
+   pasó —el punto 5 (narrar no es repetir) se conserva, lo que cambia es el verbo.
+   Ahora `result.success` selecciona entre «ya quedó hecho» y «no pudo
+   completarla: no la vuelvas a ejecutar ni digas que quedó hecha, no inventes un
+   motivo que no esté ahí».
+3. **El allowlist de `compactData` es parte del contrato.** Publicar `error` y
+   `detail` sin añadirlos a las claves que `GroqDialogClient` deja pasar produce un
+   `success = false` mudo: el modelo ve el booleano, no ve el motivo, y lo inventa.
+   La guarda `la razon del fallo no la descarta el filtro de herramientas` ata las
+   dos mitades para que no puedan separarse.
+4. **Un valor inventado no es un fallback.** La batería cuya lectura lanzaba
+   excepción devolvía `success = true` con «Batería disponible.» y
+   `battery_level = 85` en `data` —una cifra que el modelo puede locutar como
+   medida—, y sin extras legibles el `85` se escribía además en `DeviceState` con
+   `updateHardware`; la búsqueda del localizador sin coordenadas devolvía
+   `success = true` con una frase que lo explicaba. Ahora son
+   `battery_read_failed`, `battery_level_unavailable`, `device_offline` y
+   `no_last_location`, y el camino de `FindFifoDeviceSkill` reporta el fallo como
+   fallo.
+
+### Lo que no cambia
+
+El éxito de una acción mecánica sigue locutando su payload sin esperar a la red
+(#46 3e); lo que se quitó del medio es la frase del fallo. Las skills
+conversacionales conservan sus `spokenFeedback` hasta su propia familia.
+
+### Verificación de la enmienda
+
+Dos guardas nuevas en `NoFabricatedContentContractTest` y dos pruebas nuevas en
+`VoiceSessionFastPathTest` (43 y 12 respectivamente). Tres sondas de mutación, con
+respaldo binario y restore verificado por sha256; cada una mató **exactamente una**
+aserción nombrada sobre 72 pruebas compiladas y corridas (cero errores de
+compilación):
+
+| Sonda | Qué rompe | Prueba roja |
+| :--- | :--- | :--- |
+| E1 | un fallo del camino mecánico vuelve a traer oración armada | `un fallo del camino mecánico no trae oración` |
+| E2 | el filtro de `compactData` descarta `error` | `la razon del fallo no la descarta el filtro de herramientas` |
+| E3 | `factPromptFor` aplica el encargo de éxito a un fallo | `testFailedMechanicalActionIsNarratedAsAFailure` |
+
+**Residual declarado:** `PhoneDeviceControlSkill` es código de Android y el módulo
+no tiene Robolectric, así que `battery_read_failed`, `torch_failed` y las ramas sin
+`CameraManager`/`AudioManager` no tienen prueba de comportamiento; las cubre la
+guarda estructural que barre el fuente. Lo que sí tiene prueba de comportamiento es
+el prompt del fallo y su caída al turno tipado, porque esas corren sobre la costura.
+
+Suite completa sobre este árbol: **80 clases, 770 pruebas, 0 fallos, 6 omitidas**, y
+el comando de CI (`compileDebugKotlin testDebugUnitTest assembleDebug`) en BUILD
+SUCCESSFUL con cero líneas `e:`. Esta unidad aporta cuatro pruebas (+2 guardas,
++2 de comportamiento).

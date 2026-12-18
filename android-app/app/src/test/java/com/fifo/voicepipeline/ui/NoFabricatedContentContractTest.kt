@@ -297,6 +297,72 @@ class NoFabricatedContentContractTest {
         )
     }
 
+    /**
+     * Un fallo del camino mecánico viaja como hecho, no como oración (#46 5a).
+     *
+     * Las manos del fast-path son `control_device_hardware`, `find_fifo_device` y
+     * `manage_phone_call`, y lo que devuelven se locuta **tal cual** cuando traen payload.
+     * Con `success = false` y una frase escrita, la persona escucha una oración fija ante un
+     * fallo que el modelo podría contar con contexto —y el `catch` de la habilidad ya perdió
+     * el dato si nadie lo pone en `data`. El encargo de 4d es el mismo: `spokenFeedback` vacío
+     * con la razón en `data`, y el modelo narra por `factPromptFor`.
+     *
+     * No es una prohibición global: los éxitos del camino mecánico siguen locutándose
+     * directos, que es por lo que existe el fast-path (latencia).
+     */
+    @Test
+    fun `un fallo del camino mecánico no trae oración`() {
+        val mecanicas = listOf(
+            "skills/PhoneDeviceControlSkill.kt",
+            "skills/FindFifoDeviceSkill.kt",
+            "skills/PhoneCallSkill.kt",
+        )
+        val offenders = mutableListOf<String>()
+        for (relative in mecanicas + FAILURE_FUNNELS) {
+            for ((index, block) in balancedCalls(codeWithoutComments(relative), "SkillResult(").withIndex()) {
+                if (!block.contains("success = false")) continue
+                val payload = Regex("spokenFeedback\\s*=\\s*\"([^\"]*)\"").find(block)
+                if (payload != null && payload.groupValues[1].isNotBlank()) {
+                    offenders += "$relative#${index + 1}: ${payload.groupValues[1]}"
+                }
+            }
+        }
+        assertEquals(
+            "Un fallo del fast-path vuelve con oración armada ($offenders.size): $offenders. Esas " +
+                "habilidades las despacha el router sin pasar por el modelo, así que el payload se " +
+                "locuta literal: la persona escucha la misma frase fija sin el dato del fallo. " +
+                "Dejalo con `spokenFeedback = \"\"` y la razón en `data` (la razón tiene que estar " +
+                "además en el filtro de `compactData`, si no el modelo no la ve). La oración escrita " +
+                "solo corresponde a un estado de fallback tipado —sin red, sin cuota—, que es " +
+                "`DialogTurn.Unavailable`, no un resultado de habilidad (ADR-0059).",
+            emptyList<String>(),
+            offenders,
+        )
+    }
+
+    /**
+     * La razón de un fallo tiene que llegar al modelo. `compactData` filtra las claves del
+     * resultado de herramienta por una lista explícita: si `error` no está ahí, el modelo
+     * recibe `success = false` sin nada y rellena el hueco solo —peor que la oración fija,
+     * porque la mentira la compone cada vez.
+     */
+    @Test
+    fun `la razon del fallo no la descarta el filtro de herramientas`() {
+        val filter = Regex("filterKeys\\s*\\{[\\s\\S]*?listOf\\(([\\s\\S]*?)\\)\\s*\\}")
+            .find(codeWithoutComments("network/GroqDialogClient.kt"))
+        assertTrue("no se encontró el filtro de compactData", filter != null)
+        val published = Regex("\"([a-z_]+)\"").findAll(filter!!.groupValues[1])
+            .map { it.groupValues[1] }.toSet()
+        assertEquals(
+            "el filtro de claves del resultado de herramienta descartó la razón del fallo: " +
+                "${FAILURE_FACT_KEYS - published}. Un `success = false` sin `error` ni `detail` " +
+                "no es un hecho narrable: el modelo ve el bool vacío y se inventa la explicación. " +
+                "Sumala a la lista del filtro en `GroqDialogClient` (no borres la aserción).",
+            FAILURE_FACT_KEYS,
+            FAILURE_FACT_KEYS.intersect(published),
+        )
+    }
+
     // ── 2. comportamiento ──────────────────────────────────────────────
 
     @Test
@@ -491,11 +557,19 @@ class NoFabricatedContentContractTest {
      * ocupa varias líneas y su `state` trae un `if (…)`, así que una ventana fija o un regex
      * de una línea se come la mitad del argumento y la guarda pasa con el conjunto equivocado.
      */
-    private fun dispatchedHands(code: String): List<String> {
+    /**
+     * Cada llamada a [anchor] como texto completo, en orden de aparición.
+     *
+     * Recorre con profundidad de paréntesis en vez de por líneas o ventanas fijas: hay
+     * construcciones que ocupan varias líneas y traen un `if (…)` dentro de un argumento
+     * (el despacho de la linterna, los `SkillResult` de los `catch`), y una ventana fija se
+     * come la mitad del argumento. Un parser así pasa verde con el conjunto equivocado.
+     */
+    private fun balancedCalls(code: String, anchor: String): List<String> {
         val out = mutableListOf<String>()
         var from = 0
         while (from < code.length) {
-            val start = code.indexOf("executeSkill(", from)
+            val start = code.indexOf(anchor, from)
             if (start < 0) break
             val open = code.indexOf('(', start)
             var depth = 0
@@ -508,15 +582,20 @@ class NoFabricatedContentContractTest {
                 end++
                 if (depth == 0) break
             }
-            val call = code.substring(start, end)
+            out += code.substring(start, end)
+            from = end
+        }
+        return out
+    }
+
+    private fun dispatchedHands(code: String): List<String> {
+        return balancedCalls(code, "executeSkill(").map { call ->
             val mano = Regex("\"([a-z_]+)\"")
                 .find(call.substringAfter("executeSkill("))?.groupValues?.get(1) ?: "?"
             val perilla = Regex("\"(action|feature)\"\\s+to\\s+\"([a-z_]+)\"")
                 .find(call)?.groupValues?.get(2) ?: "-"
-            out += "$mano:$perilla"
-            from = end
+            "$mano:$perilla"
         }
-        return out
     }
 
     /**
@@ -1211,5 +1290,11 @@ class NoFabricatedContentContractTest {
 
     private companion object {
         const val USER_ID = "usr_carmen"
+
+        /** Los dos embudos por los que toda habilidad llega al modelo (#46 5a). */
+        val FAILURE_FUNNELS = listOf("skills/FifoSkillRegistry.kt", "network/GroqDialogClient.kt")
+
+        /** Las claves con las que un fallo se vuelve narrable para el modelo. */
+        val FAILURE_FACT_KEYS = setOf("skill", "error", "detail")
     }
 }

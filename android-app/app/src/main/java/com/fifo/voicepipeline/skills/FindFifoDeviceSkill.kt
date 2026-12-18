@@ -79,17 +79,16 @@ class FindFifoDeviceSkill(
                 }
             }
 
-            val feedback = if (hasCoordinates) {
-                "Última ubicación: ${devLoc.lastKnownAddress}."
-            } else {
-                "Fifo desconectado sin ubicación GPS."
-            }
+            val feedback = if (hasCoordinates) "Última ubicación: ${devLoc.lastKnownAddress}." else ""
 
             SkillResult(
-                success = true,
+                // Sin coordenadas la búsqueda no entregó nada: era `success = true` con una
+                // oración que lo explicaba, así que el fallo no existía para nadie más.
+                success = hasCoordinates,
                 spokenFeedback = feedback,
                 data = mapOf(
                     "status" to "disconnected",
+                    "error" to if (hasCoordinates) "device_offline" else "no_last_location",
                     "last_seen_time" to devLoc.lastConnectedTime,
                     "last_address" to devLoc.lastKnownAddress,
                     "latitude" to devLoc.lastKnownLatitude,

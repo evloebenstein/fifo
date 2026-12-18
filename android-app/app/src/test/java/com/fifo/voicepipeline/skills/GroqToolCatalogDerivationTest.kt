@@ -12,7 +12,8 @@ import org.junit.Test
  * Mientras el catálogo copiaba los parámetros a mano, las dos listas podían divergir y ninguna
  * prueba lo decía: `manage_phone_call` prometía `action`/`phone_number`/`contact_name` con una
  * descripción que nombraba `make_call` y `end_call`, valores que `PhoneCallSkill.kt:83` no atiende
- * (caen en el `else` y Fifo locuta «No pude determinar la acción de llamada solicitada»), y
+ * (caen en el `else` de `:342`, que desde #46 5a devuelve el hecho `action_unrecognized` y lo narra
+ * el modelo), y
  * `update_profile_and_tastes` publicaba 3 argumentos de los 17 que `ProfileDatabaseSkill` lee.
  *
  * Esta prueba cambia el **schema de una skill falsa** y exige que el JSON publicado cambie con él.

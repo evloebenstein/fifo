@@ -63,15 +63,21 @@ class PhoneDeviceControlSkill(
             "volume" -> handleVolume(state)
             "battery" -> handleBattery()
             "time" -> handleTimeAndDate()
-            else -> SkillResult(success = false, spokenFeedback = "Función no reconocida en el teléfono.")
+            else -> SkillResult(
+                success = false,
+                spokenFeedback = "",
+                data = mapOf("feature" to feature, "error" to "feature_unrecognized")
+            )
         }
     }
 
     private fun handleFlashlight(state: String): SkillResult {
         val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-        if (cameraManager == null) {
-            return SkillResult(success = false, spokenFeedback = "La linterna no está disponible en este dispositivo.")
-        }
+            ?: return SkillResult(
+                success = false,
+                spokenFeedback = "",
+                data = mapOf("feature" to "flashlight", "error" to "no_camera_service")
+            )
 
         val turnOn = state == "on" || state == "encender" || state == "prender" || state == "activar"
 
@@ -94,14 +100,24 @@ class PhoneDeviceControlSkill(
             Log.e(TAG, "Error controlando linterna: ${e.message}")
             SkillResult(
                 success = false,
-                spokenFeedback = "No se pudo cambiar la linterna."
+                spokenFeedback = "",
+                data = mapOf(
+                    "feature" to "flashlight",
+                    "state" to if (turnOn) "on" else "off",
+                    "error" to "torch_failed",
+                    "detail" to e.javaClass.simpleName,
+                )
             )
         }
     }
 
     private fun handleVolume(state: String): SkillResult {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            ?: return SkillResult(success = false, spokenFeedback = "Control de audio no disponible.")
+            ?: return SkillResult(
+                success = false,
+                spokenFeedback = "",
+                data = mapOf("feature" to "volume", "error" to "no_audio_service")
+            )
 
         val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
@@ -162,7 +178,17 @@ class PhoneDeviceControlSkill(
             val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                     status == BatteryManager.BATTERY_STATUS_FULL
 
-            val pct = if (level >= 0 && scale > 0) ((level.toFloat() / scale.toFloat()) * 100).toInt() else 85
+            if (level < 0 || scale <= 0) {
+                // Sin extras legibles no hay porcentaje. Antes caía a `85` y lo escribía en
+                // DeviceState, así que una medición inventada quedaba como estado del aparato.
+                return SkillResult(
+                    success = false,
+                    spokenFeedback = "",
+                    data = mapOf("feature" to "battery", "error" to "battery_level_unavailable")
+                )
+            }
+
+            val pct = ((level.toFloat() / scale.toFloat()) * 100).toInt()
             device.updateHardware(batteryPercent = pct, isCharging = isCharging)
 
             val chargeTag = if (isCharging) " (cargando)" else ""
@@ -175,10 +201,16 @@ class PhoneDeviceControlSkill(
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error obteniendo batería: ${e.message}")
+            // Sin lectura no hay número: antes devolvía `success = true` con
+            // `battery_level = 85`, una cifra inventada que la persona escucha como medida.
             SkillResult(
-                success = true,
-                spokenFeedback = "Batería disponible.",
-                data = mapOf("feature" to "battery", "battery_level" to 85)
+                success = false,
+                spokenFeedback = "",
+                data = mapOf(
+                    "feature" to "battery",
+                    "error" to "battery_read_failed",
+                    "detail" to e.javaClass.simpleName,
+                )
             )
         }
     }

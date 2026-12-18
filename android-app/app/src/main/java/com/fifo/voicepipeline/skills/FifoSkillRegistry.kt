@@ -189,14 +189,20 @@ class FifoSkillRegistry(
                 Log.e(TAG, "Error ejecutando skill '$name': ${e.message}", e)
                 SkillResult(
                     success = false,
-                    spokenFeedback = "Disculpe, tuve un inconveniente al realizar esa acción en su teléfono."
+                    spokenFeedback = "",
+                    data = mapOf(
+                        "skill" to name,
+                        "error" to "skill_exception",
+                        "detail" to (e.javaClass.simpleName ?: "Exception"),
+                    )
                 )
             }
         } else {
             Log.w(TAG, "Skill no encontrada: '$name'")
             SkillResult(
                 success = false,
-                spokenFeedback = "No encontré cómo realizar esa acción específica."
+                spokenFeedback = "",
+                data = mapOf("skill" to name, "error" to "skill_not_found")
             )
         }
         graph.interactions.recordAction(name, origin, args)
