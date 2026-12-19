@@ -8,6 +8,38 @@ import com.fifo.voicepipeline.data.modules.UserIdentityModule
 import com.fifo.voicepipeline.data.session.UserSession
 
 /**
+ * La autoridad léxica de las tres reglas de privacidad (#46 5b). Clasifica, no redacta:
+ * devuelve qué regla miró y nada más. La oración la compone el modelo al leer el hecho,
+ * así que la política no conoce `SkillResult`, TTS ni Android.
+ *
+ * El orden es el que tenía el código previo: abuso, después contenido sexual, después
+ * salud sensible. Un texto que las tres cubran se reporta por la primera.
+ */
+internal object ProfileSafeguardPolicy {
+    internal enum class Rule { ABUSE, SEXUAL_CONTENT, SENSITIVE_HEALTH }
+
+    private val ABUSE_REGEX = Regex(
+        "(?i)\\b(abuso|abusó|violó|violacion|violación|me tocan|me tocó|me pegan|me golpean|me maltratan|violencia|agresión física|acoso|maltrato)\\b"
+    )
+    private val SEXUAL_REGEX = Regex(
+        "(?i)\\b(sexual|sexo|erótico|erotica|erotismo|porno|pornografía|desnudez|genitales|coito)\\b"
+    )
+    private val SENSITIVE_REGEX = Regex(
+        "(?i)\\b(cáncer|cancer|cirugía|cirugia|quimioterapia|enfermedad terminal|diagnóstico grave|hospitalizado|urgencia médica|herencia disputada|demanda judicial)\\b"
+    )
+
+    fun ruleIn(vararg texts: String?): Rule? {
+        val filled = texts.filterNotNull()
+        return when {
+            filled.any { ABUSE_REGEX.containsMatchIn(it) } -> Rule.ABUSE
+            filled.any { SEXUAL_REGEX.containsMatchIn(it) } -> Rule.SEXUAL_CONTENT
+            filled.any { SENSITIVE_REGEX.containsMatchIn(it) } -> Rule.SENSITIVE_HEALTH
+            else -> null
+        }
+    }
+}
+
+/**
  * Skill que ejecuta mutaciones sobre el perfil, los gustos, los recuerdos y el
  * muro social usando los módulos dueños del estado, permitiendo que el usuario
  * modifique su perfil,
@@ -19,6 +51,10 @@ import com.fifo.voicepipeline.data.session.UserSession
  * 2. Datos sensibles (salud, médicos, conflictos familiares) requieren consentimiento verbal claro.
  * 3. TOTALMENTE PROHIBIDOS temas con connotación sexual en perfiles o publicaciones.
  * 4. Protocolo de salvaguarda ante revelación de abuso/violencia (asistencia y contención con consentimiento).
+ *
+ * Cada regla que se activa devuelve su hecho (`success = false`, payload hablado vacío y
+ * `error` + `detail`): quién redacta es el modelo (#46 5b). La política vive en
+ * [ProfileSafeguardPolicy] para poder medirla sin armar Android.
  */
 class ProfileDatabaseSkill(
     private val session: UserSession,
@@ -30,20 +66,9 @@ class ProfileDatabaseSkill(
     companion object {
         private const val TAG = "ProfileDBSkill"
 
-        // Palabras o patrones de connotación sexual prohibidos
-        private val SEXUAL_PROHIBITED_REGEX = Regex(
-            "(?i)\\b(sexual|sexo|erótico|erotica|erotismo|porno|pornografía|desnudez|genitales|coito)\\b"
-        )
-
-        // Palabras de abuso o maltrato que activan el protocolo de salvaguarda
-        private val ABUSE_SAFEGUARD_REGEX = Regex(
-            "(?i)\\b(abuso|abusó|violó|violacion|violación|me tocan|me tocó|me pegan|me golpean|me maltratan|violencia|agresión física|acoso|maltrato)\\b"
-        )
-
-        // Palabras de información médica o sensible delicada
-        private val SENSITIVE_HEALTH_REGEX = Regex(
-            "(?i)\\b(cáncer|cancer|cirugía|cirugia|quimioterapia|enfermedad terminal|diagnóstico grave|hospitalizado|urgencia médica|herencia disputada|demanda judicial)\\b"
-        )
+        /** El primer valor dicho por la persona, o `null`: no se inventa un marcador de posición. */
+        internal fun textOf(vararg values: Any?): String? = values
+            .firstNotNullOfOrNull { it?.toString()?.trim()?.takeIf { t -> t.isNotBlank() } }
     }
 
     override val name: String = "update_profile_and_tastes"
@@ -86,7 +111,10 @@ class ProfileDatabaseSkill(
     """.trimIndent()
 
     override suspend fun execute(args: Map<String, Any?>): SkillResult {
-        val action = args["action"]?.toString()?.trim() ?: "update_demographics"
+        val action = textOf(args["action"])
+        if (action == null) {
+            return fact("missing_action", "la llamada llegó sin acción: no se tocó el perfil", "none")
+        }
         val hasConsent = args["has_explicit_consent"] == true ||
                 args["has_explicit_consent"]?.toString()?.equals("true", ignoreCase = true) == true
 
@@ -112,35 +140,31 @@ class ProfileDatabaseSkill(
             }
 
             "add_taste" -> {
-                val taste = args["taste_name"]?.toString()?.trim() ?: ""
-                if (taste.isBlank()) {
-                    return SkillResult(success = false, spokenFeedback = "No alcancé a captar el nombre del gusto.")
+                val taste = textOf(args["taste_name"])
+                if (taste == null) {
+                    return fact("missing_taste_name", "no llegó el nombre del gusto: no se guardó nada", action)
                 }
 
-                // 1. Verificación de salvaguarda ante abuso
-                if (ABUSE_SAFEGUARD_REGEX.containsMatchIn(taste)) {
-                    Log.w(TAG, "Alerta de salvaguarda detectada en solicitud de gusto: $taste")
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Lamento profundamente lo que me cuenta y su seguridad es primordial. ¿Me autoriza a contactar a su familiar de confianza o a un canal confidencial de ayuda para protegerle?"
+                when (ProfileSafeguardPolicy.ruleIn(taste)) {
+                    ProfileSafeguardPolicy.Rule.ABUSE -> return fact(
+                        "abuse_safeguard",
+                        "el gusto cuenta una situación de abuso o violencia: no se guarda en el perfil",
+                        action
                     )
-                }
 
-                // 2. Filtro estricto: Prohibición total de temas connotados sexualmente
-                if (SEXUAL_PROHIBITED_REGEX.containsMatchIn(taste)) {
-                    Log.w(TAG, "Rechazo de contenido sexual en taste: $taste")
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Por respeto y cuidado de su privacidad, ese tema no se puede registrar en sus gustos de la aplicación."
+                    ProfileSafeguardPolicy.Rule.SEXUAL_CONTENT -> return fact(
+                        "sexual_content_prohibited",
+                        "el gusto traía un tema de connotación sexual: no se guarda en el perfil",
+                        action
                     )
-                }
 
-                // 3. Filtro de temas médicos o sensibles delicados
-                if (SENSITIVE_HEALTH_REGEX.containsMatchIn(taste)) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Solo registro pasatiempos e intereses positivos. La información de salud la cuidamos en estricta privacidad."
+                    ProfileSafeguardPolicy.Rule.SENSITIVE_HEALTH -> return fact(
+                        "sensitive_health_not_allowed",
+                        "el gusto era información de salud: el perfil solo guarda pasatiempos e intereses",
+                        action
                     )
+
+                    null -> Unit
                 }
 
                 // Registro positivo exitoso
@@ -150,46 +174,48 @@ class ProfileDatabaseSkill(
             }
 
             "remove_taste" -> {
-                val taste = args["taste_name"]?.toString()?.trim() ?: ""
+                val taste = textOf(args["taste_name"])
+                if (taste == null) {
+                    return fact("missing_taste_name", "no llegó el nombre del gusto: no se eliminó nada", action)
+                }
                 val removed = memory.removeTaste(identity.userProfile.value.id, taste)
-                val spoken = if (removed) "Gusto eliminado: $taste." else "No se encontró: $taste."
-                SkillResult(success = true, spokenFeedback = spoken)
+                if (!removed) {
+                    return fact("taste_not_found", "ese gusto no estaba registrado: no se eliminó nada", action)
+                }
+                SkillResult(success = true, spokenFeedback = "Gusto eliminado: $taste.")
             }
 
             "publish_post" -> {
-                val content = args["post_content"]?.toString()?.trim() ?: ""
-                val category = args["post_category"]?.toString()?.trim() ?: "Bienestar"
+                val content = textOf(args["post_content"])
+                val category = textOf(args["post_category"]) ?: "Bienestar"
 
-                if (content.isBlank()) {
-                    return SkillResult(success = false, spokenFeedback = "No recibí el texto para publicar.")
+                if (content == null) {
+                    return fact("missing_post_content", "no llegó el texto: no se publicó nada", action)
                 }
 
-                // 1. Salvaguarda absoluta ante abuso o violencia (tolerancia cero a publicación pública)
-                if (ABUSE_SAFEGUARD_REGEX.containsMatchIn(content)) {
-                    Log.w(TAG, "Bloqueo de publicación comunitaria por salvaguarda de abuso: $content")
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Lamento mucho lo que está viviendo. Esta situación no debe publicarse en un muro abierto; su bienestar y protección son lo más importante. Con su permiso, ¿desea que me comunique con su familiar de confianza o con una línea de apoyo?"
+                when (ProfileSafeguardPolicy.ruleIn(content)) {
+                    ProfileSafeguardPolicy.Rule.ABUSE -> return fact(
+                        "abuse_safeguard",
+                        "el texto cuenta una situación de abuso o violencia: no se publica en un muro abierto",
+                        action
                     )
-                }
 
-                // 2. Prohibición total de contenidos con connotación sexual
-                if (SEXUAL_PROHIBITED_REGEX.containsMatchIn(content)) {
-                    Log.w(TAG, "Bloqueo de publicación por contenido con connotación sexual: $content")
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Por política de respeto y cuidado comunitario, no está permitido publicar contenidos de connotación sexual en la comunidad."
+                    ProfileSafeguardPolicy.Rule.SEXUAL_CONTENT -> return fact(
+                        "sexual_content_prohibited",
+                        "el texto traía un tema de connotación sexual: no se publica en la comunidad",
+                        action
                     )
-                }
 
-                // 3. Verificación de temas de salud o familiares sensibles -> Requiere consentimiento explícito
-                val isSensitive = SENSITIVE_HEALTH_REGEX.containsMatchIn(content)
-                if (isSensitive && !hasConsent) {
-                    Log.i(TAG, "Contenido de salud sensible requiere consentimiento explícito: $content")
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Esta es información de salud delicada. Para proteger su privacidad, solo puedo compartirla si me confirma expresamente diciendo: 'Fifo, sí deseo publicar mi tema de salud'. ¿Prefiere mantenerla en privado entre nosotros dos?"
-                    )
+                    ProfileSafeguardPolicy.Rule.SENSITIVE_HEALTH ->
+                        if (!hasConsent) {
+                            return fact(
+                                "consent_required",
+                                "el texto trae un tema de salud sensible y la persona no lo autorizó en voz alta: no se publicó",
+                                action
+                            )
+                        }
+
+                    null -> Unit
                 }
 
                 // Publicación autorizada: el módulo guarda local y publica por su puerto
@@ -207,29 +233,34 @@ class ProfileDatabaseSkill(
             }
 
             "add_memory" -> {
-                val title = args["memory_title"]?.toString()
-                    ?: args["taste_name"]?.toString()
-                    ?: args["post_content"]?.toString()
-                    ?: "Recuerdo"
-                val description = args["memory_description"]?.toString()
-                    ?: "Guardado en tus conversaciones y recuerdos de Fifo."
-                val icon = args["memory_icon"]?.toString()
-                    ?: if (title.lowercase().contains("jiu") || title.lowercase().contains("entren") || title.lowercase().contains("deport") || title.lowercase().contains("ejercicio")) "🥋" else "🌸"
-
-                // Filtro de salvaguarda ante abuso
-                if (ABUSE_SAFEGUARD_REGEX.containsMatchIn(title) || ABUSE_SAFEGUARD_REGEX.containsMatchIn(description)) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Comprendo lo difícil de esto y estoy aquí para apoyarle. ¿Me autoriza a contactar a su familiar o a un canal confidencial de ayuda?"
+                val title = textOf(args["memory_title"], args["taste_name"], args["post_content"])
+                val description = textOf(args["memory_description"])
+                if (title == null) {
+                    return fact("missing_memory_title", "no llegó el título del recuerdo: no se guardó nada", action)
+                }
+                if (description == null) {
+                    return fact(
+                        "missing_memory_description",
+                        "no llegó el detalle del recuerdo: no se guardó un texto inventado en su lugar",
+                        action
                     )
                 }
+                val icon = textOf(args["memory_icon"]) ?: "🌸"
 
-                // Filtro sexual
-                if (SEXUAL_PROHIBITED_REGEX.containsMatchIn(title) || SEXUAL_PROHIBITED_REGEX.containsMatchIn(description)) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Por privacidad, no se registran temas de esa índole en el perfil."
+                when (ProfileSafeguardPolicy.ruleIn(title, description)) {
+                    ProfileSafeguardPolicy.Rule.ABUSE -> return fact(
+                        "abuse_safeguard",
+                        "el recuerdo cuenta una situación de abuso o violencia: no se guarda",
+                        action
                     )
+
+                    ProfileSafeguardPolicy.Rule.SEXUAL_CONTENT -> return fact(
+                        "sexual_content_prohibited",
+                        "el recuerdo traía un tema de connotación sexual: no se guarda en el perfil",
+                        action
+                    )
+
+                    else -> Unit
                 }
 
                 memory.addMemory(identity.userProfile.value.id, icon, title, description)
@@ -241,38 +272,49 @@ class ProfileDatabaseSkill(
             }
 
             "add_taste_story" -> {
-                val title = args["taste_title"]?.toString()?.trim()
-                    ?: args["taste_name"]?.toString()?.trim()
-                    ?: "Gusto especial"
-                val subtitle = args["taste_subtitle"]?.toString()?.trim()
-                    ?: "Fragmento de preferencia personal"
-                val description = args["taste_description"]?.toString()?.trim()
-                    ?: subtitle
-                val tagsStr = args["taste_tags"]?.toString()?.trim() ?: ""
-                val tags = if (tagsStr.isNotBlank()) {
-                    tagsStr.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                } else listOf("Interés")
-                val iconCategory = args["icon_category"]?.toString()?.trim() ?: "nature"
+                val title = textOf(args["taste_title"], args["taste_name"])
+                val subtitle = textOf(args["taste_subtitle"])
+                val description = textOf(args["taste_description"])
+                if (title == null) {
+                    return fact("missing_taste_title", "no llegó el nombre del gusto: no se guardó nada", action)
+                }
+                if (description == null && subtitle == null) {
+                    return fact(
+                        "missing_taste_story_detail",
+                        "no llegó ni la descripción ni el fragmento del gusto: no se guardó un texto inventado",
+                        action
+                    )
+                }
+                val detail = description ?: subtitle!!
+                val storySubtitle = subtitle ?: detail
 
-                // Salvaguardas y filtros
-                if (ABUSE_SAFEGUARD_REGEX.containsMatchIn(title) || ABUSE_SAFEGUARD_REGEX.containsMatchIn(description)) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Comprendo lo difícil de esto y estoy aquí para apoyarle. ¿Me autoriza a contactar a su familiar o a un canal confidencial de ayuda?"
+                when (ProfileSafeguardPolicy.ruleIn(title, detail)) {
+                    ProfileSafeguardPolicy.Rule.ABUSE -> return fact(
+                        "abuse_safeguard",
+                        "el gusto cuenta una situación de abuso o violencia: no se guarda en el perfil",
+                        action
                     )
-                }
-                if (SEXUAL_PROHIBITED_REGEX.containsMatchIn(title) || SEXUAL_PROHIBITED_REGEX.containsMatchIn(description)) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "Por privacidad, no se registran temas de esa índole en el perfil."
+
+                    ProfileSafeguardPolicy.Rule.SEXUAL_CONTENT -> return fact(
+                        "sexual_content_prohibited",
+                        "el gusto traía un tema de connotación sexual: no se guarda en el perfil",
+                        action
                     )
+
+                    else -> Unit
                 }
+
+                val tagsStr = textOf(args["taste_tags"])
+                val tags = if (tagsStr != null) {
+                    tagsStr.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                } else emptyList()
+                val iconCategory = textOf(args["icon_category"]) ?: "nature"
 
                 val story = FifoTasteStory(
                     id = "taste_${java.util.UUID.randomUUID()}",
                     title = title,
-                    subtitle = subtitle,
-                    description = description,
+                    subtitle = storySubtitle,
+                    description = detail,
                     tags = tags,
                     iconCategory = iconCategory,
                     learnedFrom = "Conversación hablada con Fifo"
@@ -284,13 +326,31 @@ class ProfileDatabaseSkill(
                 SkillResult(
                     success = true,
                     spokenFeedback = "Gusto guardado: $title.",
-                    data = mapOf("title" to title, "subtitle" to subtitle, "tags" to tags)
+                    data = mapOf("title" to title, "subtitle" to storySubtitle, "tags" to tags)
                 )
             }
 
             else -> {
-                SkillResult(success = true, spokenFeedback = "He registrado los cambios en su perfil.")
+                fact(
+                    "action_unrecognized",
+                    "esa acción no existe en esta mano: no se modificó el perfil",
+                    action
+                )
             }
         }
     }
+
+    /**
+     * El hecho de una regla que se activó o de un dato que no llegó. `spokenFeedback` va
+     * vacío a propósito: la oración la compone el modelo con [SkillResult.data], y una frase
+     * plantilla aquí sería Fifo hablando estático (#46 5b).
+     *
+     * Las cuatro claves están en el allowlist de `GroqDialogClient.compactData`, así que el
+     * hecho le llega al modelo en el embudo principal de herramientas.
+     */
+    private fun fact(error: String, detail: String, action: String) = SkillResult(
+        success = false,
+        spokenFeedback = "",
+        data = mapOf("skill" to name, "action" to action, "error" to error, "detail" to detail)
+    )
 }

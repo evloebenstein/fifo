@@ -13,10 +13,15 @@ import org.junit.Test
  * libreta, y caía en `profile.emergencyContactPhone` (`PhoneCallSkill.kt:276` sobre
  * `b26e073`): Fifo abría el marcador con el número del contacto de emergencia.
  *
- * Esta prueba cubre el único paso puro de esa decisión —qué texto dictado es un número
- * marcable—. No cubre el `startActivity` ni el `ACTION_DIAL`: la skill necesita `Context`
- * y este módulo no tiene Robolectric. Que el número entra por `args["phone_number"]` lo
- * fija `GroqToolCatalogParityTest`.
+ * Esta prueba cubre los dos pasos puros de esa decisión —qué texto dictado es un número
+ * marcable, y qué candidato se vuelve destino—. No cubre el `startActivity` ni el
+ * `ACTION_DIAL`: la skill necesita `Context` y este módulo no tiene Robolectric. Que el
+ * número entra por `args["phone_number"]` lo fija `GroqToolCatalogParityTest`.
+ *
+ * Desde #46 5b el último recurso no existe: [PhoneCallSkill.resolveDialTarget] devuelve
+ * `null` cuando nada resolvió, y la skill lo convierte en el hecho `contact_not_found`.
+ * El contacto de emergencia del perfil se marca solo con `emergency_contact`, que la
+ * persona tiene que haber pedido en voz alta.
  */
 class PhoneCallDialTargetTest {
 
@@ -45,5 +50,91 @@ class PhoneCallDialTargetTest {
         assertNull(PhoneCallSkill.normalizeDialedNumber("*"))
         assertNull(PhoneCallSkill.normalizeDialedNumber("12"))
         assertNull(PhoneCallSkill.normalizeDialedNumber("1234567890123456"))
+    }
+
+    @Test
+    fun `el contacto de emergencia del perfil no es un ultimo recurso`() {
+        // Pedir a Carmen y no encontrarla ya no puede terminar marcándole a otra persona.
+        assertNull(
+            PhoneCallSkill.resolveDialTarget(
+                contactInput = "Carmen",
+                dictated = null,
+                emergencyRequested = false,
+                profileName = "Luis Pérez",
+                profilePhone = "+56911110000",
+            )
+        )
+        assertNull(
+            PhoneCallSkill.resolveDialTarget(
+                contactInput = "contacto de apoyo",
+                dictated = null,
+                emergencyRequested = false,
+                profileName = "Luis Pérez",
+                profilePhone = "+56911110000",
+            )
+        )
+    }
+
+    @Test
+    fun `con permiso expreso el destino es el contacto del perfil`() {
+        val target = PhoneCallSkill.resolveDialTarget(
+            contactInput = "mi familiar de confianza",
+            dictated = null,
+            emergencyRequested = true,
+            profileName = "Luis Pérez",
+            profilePhone = "+56911110000",
+            fromGraph = DialTarget("Alguien más", "+56922220000"),
+        )
+        assertEquals(DialTarget("Luis Pérez", "+56911110000"), target)
+    }
+
+    @Test
+    fun `sin numero de emergencia en el perfil no se marca a nadie`() {
+        assertNull(
+            PhoneCallSkill.resolveDialTarget(
+                contactInput = "necesito ayuda",
+                dictated = null,
+                emergencyRequested = true,
+                profileName = "Luis Pérez",
+                profilePhone = "   ",
+            )
+        )
+    }
+
+    @Test
+    fun `lo que la persona dicto manda sobre el contacto de emergencia`() {
+        val target = PhoneCallSkill.resolveDialTarget(
+            contactInput = "Carmen",
+            dictated = "+56987654321",
+            emergencyRequested = true,
+            profileName = "Luis Pérez",
+            profilePhone = "+56911110000",
+        )
+        assertEquals(DialTarget("+56987654321", "+56987654321"), target)
+    }
+
+    @Test
+    fun `el servicio nacional se reconoce por lo que dijo la persona`() {
+        assertEquals(
+            DialTarget("Ambulancia SAMU 131", "131"),
+            PhoneCallSkill.nationalEmergency("llamá al samu"),
+        )
+        assertEquals(DialTarget("Bomberos 132", "132"), PhoneCallSkill.nationalEmergency("bomberos"))
+        assertEquals(DialTarget("Carabineros 133", "133"), PhoneCallSkill.nationalEmergency("133"))
+        assertNull(PhoneCallSkill.nationalEmergency("Carmen"))
+    }
+
+    @Test
+    fun `el grafo se prefiere a la libreta y lo no resuelto no es destino`() {
+        val fromGraph = DialTarget("Carmen Pérez (hija)", "+56911112222")
+        val fromBook = DialTarget("Carmen", "+56223334444")
+        assertEquals(
+            fromGraph,
+            PhoneCallSkill.resolveDialTarget("Carmen", null, false, "", "", fromGraph, fromBook),
+        )
+        assertEquals(
+            fromBook,
+            PhoneCallSkill.resolveDialTarget("Carmen", null, false, "", "", null, fromBook),
+        )
     }
 }

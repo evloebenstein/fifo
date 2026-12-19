@@ -98,8 +98,13 @@ class GroqToolCatalog {
         Spec(
             name = "manage_phone_call",
             description = "Llamadas del teléfono: call, answer, hangup, status. Si la persona dictó un " +
-                "número va en phone_number, que manda sobre contact_name.",
-            hints = mapOf("phone_number" to "Número tal como lo dictó la persona, con o sin espacios"),
+                "número va en phone_number, que manda sobre contact_name. El contacto de emergencia del " +
+                "perfil solo se marca con emergency_contact=true y cuando la persona lo pidió en voz alta; " +
+                "no es un último recurso.",
+            hints = mapOf(
+                "phone_number" to "Número tal como lo dictó la persona, con o sin espacios",
+                "emergency_contact" to "true solo si la persona lo pidió en voz alta; nunca presuponerlo",
+            ),
         ),
         Spec(
             name = "send_sms",
@@ -144,10 +149,17 @@ class GroqToolCatalog {
             description = "Perfil y memoria del usuario: update_demographics (nombre, cumpleaños, ciudad, " +
                 "trato), add_taste / remove_taste, add_memory (recuerdos o planes), add_taste_story y " +
                 "publish_post para Fifo Amigos. Publicar un tema sensible exige que la persona lo haya " +
-                "dicho explícitamente.",
+                "dicho explícitamente. Tres reglas son de la app y no se discuten: un tema de abuso o " +
+                "violencia no se guarda ni se publica; un tema de connotación sexual no se guarda ni se " +
+                "publica; la salud sensible solo se publica con consentimiento. Cuando una regla se " +
+                "activa la skill devuelve su hecho con error y detail: narras ese hecho, ofreces apoyo y, " +
+                "solo con un sí explícito de la persona, marcas su contacto de emergencia con " +
+                "manage_phone_call(emergency_contact=true). No guardes lo que la skill rechazó, no " +
+                "invents su motivo y no prometas una ayuda que no ejecutaste.",
             hints = mapOf(
                 "has_explicit_consent" to "true solo si la persona lo dijo en voz alta; nunca presuponerlo",
                 "memory_description" to "Detalle completo del recuerdo o plan, tal como lo contó",
+                "memory_icon" to "El emoji que resume el recuerdo; la skill no lo adivina",
             ),
         ),
     )

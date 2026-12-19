@@ -263,6 +263,45 @@ class GroqToolCatalogParityTest {
         )
     }
 
+    /**
+     * La política de salvaguarda tiene que estar pública (#46 5b).
+     *
+     * Antes las tres reglas viajaban como oración dentro del resultado de la habilidad; ahora la
+     * habilidad devuelve su hecho (`error = abuse_safeguard`, payload hablado vacío) y quien
+     * redacta es el modelo. Si el catálogo no cuenta las reglas, el modelo recibe un código que no
+     * sabe interpretar y rellena el hueco solo —mentira compuesta por él, peor que la frase fija.
+     *
+     * Y la oferta de contacto necesita su mano: `emergency_contact` en `manage_phone_call` es lo
+     * que vuelve real el «¿le marco a su familiar de confianza?». Sin él, la oferta sigue siendo
+     * una promesa que el código no cumple.
+     */
+    @Test
+    fun `las reglas de salvaguarda y el contacto de emergencia llegan al modelo`() {
+        val description = function("update_profile_and_tastes")?.get("description")?.asString ?: ""
+        for (rule in listOf("abuso", "sexual", "salud")) {
+            assertTrue(
+                "La regla de $rule desapareció del catálogo: la skill dejó de llevar su oración y " +
+                    "devuelve solo el hecho, así que un catálogo que no la cuenta deja al modelo sin " +
+                    "saber qué hizo la app. Restitúyela en `GroqToolCatalog`.",
+                description.contains(rule),
+            )
+        }
+        assertTrue(
+            "El catálogo tiene que nombrar la mano y el parámetro de emergencia: es el camino de la " +
+                "oferta de contacto que la skill ya no puede promete sola.",
+            description.contains("manage_phone_call") && description.contains("emergency_contact"),
+        )
+        assertTrue(
+            "`emergency_contact` no se publica en `manage_phone_call`: el contacto de emergencia del " +
+                "perfil queda inalcanzable y la oferta de ayuda vuelve a ser promesa sin mano.",
+            props("manage_phone_call").contains("emergency_contact"),
+        )
+        assertTrue(
+            "La pista de emergencia tiene que decir que la persona lo pidió en voz alta",
+            GroqToolCatalog().hintsFor("manage_phone_call")["emergency_contact"]?.contains("voz alta") == true,
+        )
+    }
+
     @Test
     fun `una sola mano manda un SMS`() {
         val raiz: File = SkillSchemasFromSource.skillDir().parentFile
