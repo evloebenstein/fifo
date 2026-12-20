@@ -1,6 +1,5 @@
 package com.fifo.voicepipeline.skills
 
-import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.fifo.voicepipeline.location.LocationAdapter
@@ -22,10 +21,10 @@ import java.util.concurrent.TimeUnit
  * - Clima en tiempo real (Open-Meteo con coordenadas GPS del usuario)
  *
  * Entrega una síntesis hablada lista para TTS y metadatos completos para que el LLM
- * elabore respuestas atinadas.
+ * elabore respuestas atinadas. Un fallo devuelve el hecho en `data` con `spokenFeedback`
+ * vacío: la oración la compone el modelo (#46 5c).
  */
 class WebSearchSkill(
-    private val context: Context,
     private val locationAdapter: LocationAdapter
 ) : FifoSkill {
 
@@ -69,7 +68,8 @@ class WebSearchSkill(
         if (rawQuery.isBlank()) {
             return@withContext SkillResult(
                 success = false,
-                spokenFeedback = "No alcancé a escuchar qué tema deseaba buscar en internet."
+                spokenFeedback = "",
+                data = mapOf("error" to "missing_search_query")
             )
         }
 
@@ -77,7 +77,7 @@ class WebSearchSkill(
         val query = rawQuery.replace(Regex("(?i)^(busca en internet|busca en la web|averigua en internet|qué dice internet sobre|qué pasó con|busca noticias de|noticias de)\\s+"), "").trim()
             .ifBlank { rawQuery }
 
-        Log.i(TAG, "Ejecutando web_search: '$query' (tipo=$searchTypeRaw)")
+        Log.i(TAG, "Ejecutando web_search (tipo=$searchTypeRaw)")
 
         val qLower = query.lowercase()
         val isWeather = searchTypeRaw == "weather" ||
@@ -120,8 +120,8 @@ class WebSearchSkill(
 
         SkillResult(
             success = false,
-            spokenFeedback = "Intenté buscar información sobre $query en internet, pero no encontré datos concluyentes en este momento.",
-            data = mapOf("query" to query, "found" to false)
+            spokenFeedback = "",
+            data = mapOf("query" to query, "error" to "no_search_results")
         )
     }
 

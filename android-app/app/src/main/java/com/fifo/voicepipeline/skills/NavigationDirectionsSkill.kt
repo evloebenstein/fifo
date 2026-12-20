@@ -166,8 +166,8 @@ class NavigationDirectionsSkill(
         if (isGenericDestination) {
             return SkillResult(
                 success = false,
-                spokenFeedback = "¿Hacia qué lugar o dirección desea ir? Indíqueme el destino y con gusto le guío paso a paso.",
-                data = mapOf("needs_destination" to true)
+                spokenFeedback = "",
+                data = mapOf("needs_destination" to true, "error" to "missing_destination")
             )
         }
 
@@ -275,7 +275,7 @@ class NavigationDirectionsSkill(
             destInput
         }
 
-        Log.i(TAG, "Generando guía hablada hacia: '$resolvedDestination' (abrir pantalla: $openScreen)")
+        Log.i(TAG, "Generando guía hablada (abrir pantalla: $openScreen)")
 
         val userId = userProfile().id
         val contextIntent = if (userId.isNotBlank()) {

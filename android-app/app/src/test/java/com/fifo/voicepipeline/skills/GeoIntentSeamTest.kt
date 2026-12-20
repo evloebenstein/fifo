@@ -248,6 +248,10 @@ class GeoIntentSeamTest {
 
         assertFalse(result.success)
         assertTrue(result.data["needs_destination"] == true)
+        // La pregunta la redacta el modelo: la habilidad entrega el hecho (#46 5c).
+        assertEquals("", result.spokenFeedback)
+        assertEquals("missing_destination", result.data["error"])
+        assertFalse("Sin destino no arranca ninguna ruta", navManager.isNavigating)
     }
 
     @Test

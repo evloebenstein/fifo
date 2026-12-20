@@ -181,6 +181,12 @@ literal de `spokenFeedback` no vacío, agrupa por archivo y compara contra
 trinquete los lista por nombre para que no crezcan en silencio. La guarda no se
 relaja hacia abajo: bajar un número también es una mutación y hay que justificarla.
 
+**Enmienda (ADR-0062, #46 5c):** esos 7 fallos ya se convirtieron en hecho y el
+trinquete quedó vacío (0 en 0 archivos). La tabla de arriba es la medición de esta
+unidad, no el estado actual. Y la descripción era imprecisa: las cuatro habilidades
+no son mecánicas —ninguna la despacha el fast-path—, pasan por el modelo, donde el
+payload es pista y respaldo de fallback.
+
 ---
 
 ## Consequences
