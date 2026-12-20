@@ -7,6 +7,7 @@ import com.fifo.voicepipeline.data.modules.RelationalGraphModule
 import com.fifo.voicepipeline.data.modules.RelationalRemotePort
 import com.fifo.voicepipeline.data.modules.UserIdentityModule
 import com.fifo.voicepipeline.data.model.RelationalContact
+import com.fifo.voicepipeline.network.ToolPayloadFilter
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -169,6 +170,38 @@ class ReminderSkillTest {
 
         assertTrue(result.success)
         assertEquals(item.id, result.data["reminder_id"])
+    }
+
+    /**
+     * El id que el catálogo publica como parámetro tiene que ser obtenible (#46 5e).
+     *
+     * `manage_reminders` acepta `reminder_id` y lo lee antes que el título, pero el listado
+     * era el único sitio donde un id aparece y `reminders` estaba fuera del filtro: el modelo
+     * recibía la frase enlatada y ningún id, así que la rama por id era inalcanzable desde él.
+     * Esta prueba recorre el camino completo con el filtro real: listar → obtener el id →
+     * completar por id.
+     */
+    @Test
+    fun `el id del listado llega al modelo y sirve para completar`() = runTest {
+        val pastilla = memory.addReminder(USER_ID, "Pastilla de la presión", "08:00")
+        memory.addReminder(USER_ID, "Caminata", "10:00")
+
+        val listado = ToolPayloadFilter.compact(skill.execute(mapOf("action" to "list")).data)
+        assertTrue("el listado no llegó al modelo: $listado", listado.containsKey("reminders"))
+        @Suppress("UNCHECKED_CAST")
+        val pendientes = listado["reminders"] as List<Map<String, Any?>>
+        assertEquals(2, pendientes.size)
+        val id = pendientes.first { it["title"] == "Pastilla de la presión" }["id"]
+        assertEquals(pastilla.id, id)
+
+        val completado = skill.execute(mapOf("action" to "complete", "reminder_id" to id))
+        assertTrue(completado.success)
+        assertEquals(
+            "el id del alta tampoco llega: el modelo no puede encadenar por id",
+            pastilla.id,
+            ToolPayloadFilter.compact(completado.data)["reminder_id"],
+        )
+        assertTrue(memory.reminders.value.first { it.id == pastilla.id }.isCompleted)
     }
 
     private object NoopRelationalRemote : RelationalRemotePort {
