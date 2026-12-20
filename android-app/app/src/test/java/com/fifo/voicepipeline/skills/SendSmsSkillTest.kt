@@ -9,6 +9,7 @@ import com.fifo.voicepipeline.data.modules.RelationalGraphModule
 import com.fifo.voicepipeline.data.modules.RelationalRemotePort
 import com.fifo.voicepipeline.data.sms.SmsSendOutcome
 import com.fifo.voicepipeline.data.sms.SmsSenderPort
+import com.fifo.voicepipeline.network.ToolPayloadFilter
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -32,7 +33,10 @@ import org.junit.Test
  * - si nadie tiene número, **no hay último recurso**: no se manda al contacto de
  *   emergencia del perfil, porque un SMS le llegaría a otra persona de verdad;
  * - el fallo del módem y la falta de permiso viajan como payload con `spokenFeedback`
- *   vacío: quien redacta es el modelo (#46 4d).
+ *   vacío: quien redacta es el modelo (#46 4d);
+ * - ese payload **sobrevive al filtro** que arma el mensaje de herramienta: antes el
+ *   modelo recibía `data = {}` lo mismo si el mensaje salió que si faltó consentimiento
+ *   (#46 5d).
  */
 class SendSmsSkillTest {
 
@@ -88,7 +92,7 @@ class SendSmsSkillTest {
             )
         )
         assertFalse("Un SMS sin consentimiento no es un éxito", result.success)
-        assertEquals("consent_missing", result.data["outcome"])
+        assertEquals("consent_missing", result.data["error"])
         assertTrue("El módem no se toca sin consentimiento", sender.sent.isEmpty())
         assertEquals("", result.spokenFeedback)
     }
@@ -178,7 +182,7 @@ class SendSmsSkillTest {
                 "un SMS le llegaría a una persona de verdad.",
             result.success,
         )
-        assertEquals("destination_unresolved", result.data["outcome"])
+        assertEquals("destination_unresolved", result.data["error"])
         assertTrue("El módem no se toca sin destino", sender.sent.isEmpty())
         assertEquals("La libreta se leyó y no aportó a nadie", 1, contacts.reads)
         assertEquals("", result.spokenFeedback)
@@ -194,7 +198,7 @@ class SendSmsSkillTest {
                 "has_explicit_consent" to true,
             )
         )
-        assertEquals("message_missing", result.data["outcome"])
+        assertEquals("message_missing", result.data["error"])
         assertTrue(sender.sent.isEmpty())
     }
 
@@ -209,7 +213,7 @@ class SendSmsSkillTest {
             )
         )
         assertFalse(result.success)
-        assertEquals("failed", result.data["outcome"])
+        assertEquals("failed", result.data["error"])
         assertEquals("+56911112222", sender.sent.single().first)
         assertEquals("El payload no es la respuesta: lo redacta el modelo", "", result.spokenFeedback)
     }
@@ -224,8 +228,71 @@ class SendSmsSkillTest {
                 "has_explicit_consent" to true,
             )
         )
-        assertEquals("permission_denied", result.data["outcome"])
+        assertEquals("permission_denied", result.data["error"])
         assertEquals("", result.spokenFeedback)
+    }
+
+    /**
+     * El filtro real sobre el payload real (#46 5d).
+     *
+     * Hasta aquí la prueba miraba `result.data`, que es lo que la skill devuelve, no
+     * lo que el modelo recibe: `compactData` descartaba las cinco claves del SMS y el
+     * payload visible quedaba vacío. Esta corre el filtro de verdad.
+     */
+    @Test
+    fun `el fallo del módem sobrevive al filtro que ve el modelo`() = runTest {
+        for (outcome in listOf(
+            SmsSendOutcome.FAILED,
+            SmsSendOutcome.PERMISSION_DENIED,
+            SmsSendOutcome.NO_MODEM,
+            SmsSendOutcome.INVALID_ARGUMENT,
+        )) {
+            val (skill, _, _) = skill(outcome = outcome)
+            val result = skill.execute(
+                consent + mapOf("contact_name" to "hija Carmen", "message" to "Hola hija")
+            )
+            val visible = ToolPayloadFilter.compact(result.data)
+            assertFalse(
+                "El modelo recibe un payload vacío y tiene que inventar el motivo: $outcome",
+                visible.isEmpty(),
+            )
+            assertEquals(outcome.name.lowercase(), visible["error"])
+            assertEquals("Carmen Pérez", visible["destination_name"])
+            assertEquals("+56911112222", visible["destination_number"])
+            assertEquals("", result.spokenFeedback)
+        }
+    }
+
+    @Test
+    fun `el éxito del SMS también llega al modelo`() = runTest {
+        val (skill, _, _) = skill()
+        val result = skill.execute(
+            consent + mapOf("contact_name" to "hija Carmen", "message" to "Llego tarde")
+        )
+        val visible = ToolPayloadFilter.compact(result.data)
+        assertTrue(result.success)
+        assertEquals("sent", visible["status"])
+        assertEquals("Carmen Pérez", visible["destination_name"])
+        assertEquals("+56911112222", visible["destination_number"])
+    }
+
+    @Test
+    fun `sin consentimiento el modelo sabe qué faltó, no que se mandó`() = runTest {
+        val (skill, sender, _) = skill()
+        val result = skill.execute(
+            mapOf(
+                "contact_name" to "hija Carmen",
+                "message" to "Hola",
+                "has_explicit_consent" to false,
+            )
+        )
+        val visible = ToolPayloadFilter.compact(result.data)
+        assertEquals("consent_missing", visible["error"])
+        assertFalse(
+            "Sin destino resuelto no se nombra a nadie: la clave no viaja, no viaja en null",
+            visible.containsKey("destination_name"),
+        )
+        assertTrue(sender.sent.isEmpty())
     }
 
     @Test

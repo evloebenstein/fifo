@@ -367,40 +367,7 @@ REGLAS:
                         lastSpokenFallback = result.spokenFeedback
                     }
 
-                    val compactData = result.data.filterKeys {
-                        it in listOf(
-                            "destination", "distance_meters", "walking_minutes",
-                            "driving_minutes", "cardinalDirection", "title",
-                            "summary", "heading", "screen_opened", "success",
-                            "is_plural", "nearby_places",
-                            // Contexto de ubicación y conciencia espacial
-                            "address", "city", "gps_active", "latitude", "longitude",
-                            // Contexto de telefonía y relaciones
-                            "action", "status", "caller", "caller_name", "phone",
-                            "relationship", "recent_context", "suggested_followup", "notes",
-                            // Contexto de hardware
-                            "feature", "state", "battery_level", "is_charging", "time_formatted", "volumePercent",
-                            // El hecho del fallo (#46 5a): sin estas tres el modelo recibe
-                            // `success = false` sin nada que narrar y rellena el hueco solo.
-                            "skill", "error", "detail",
-                            // Contexto y necesidad de navegación
-                            "street", "road", "turn", "blocks", "app_used",
-                            "needs_destination", "purpose_type", "route_active",
-                            "destination_address", "relative_instruction", "cardinal_direction",
-                            "planned_stops", "added_stop", "completed_stops",
-                            "paused", "pause_reason", "pause_minutes", "resumed",
-                            "corrected_route", "last_correction",
-                            "contextual_notes", "contextual_recommendations",
-                            // Memoria profunda (recall_past_context)
-                            "context_status", "query", "synthesized_context", "excerpts",
-                            "found_entities", "conversations_searched",
-                            // Veredicto del contrato #22: sin estas claves el
-                            // respaldo filtra el estado honesto y el modelo ve
-                            // solo material sin origen.
-                            "synthesis_engine", "correlations", "information_gaps",
-                            "truncated"
-                        )
-                    }
+                    val compactData = ToolPayloadFilter.compact(result.data)
                     val toolPayload = mapOf(
                         "success" to result.success,
                         "spoken_feedback" to result.spokenFeedback,

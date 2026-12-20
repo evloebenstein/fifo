@@ -90,6 +90,18 @@ lleva `sent`, `outcome`, `destination_name`, `destination_number` y
 `message_missing` o `destination_unresolved`. Quien redacta es el modelo
 (regla 1 de #46, ADR-0059).
 
+**Enmienda (ADR-0063, #46 5d): ese payload no llegaba.** Las cinco claves estaban
+fuera del allowlist de `compactData`, así que el modelo recibía `data = {}` lo
+mismo si el mensaje salió que si faltó consentimiento: sabía el bool —`success`
+viaja fuera del filtro— y no la razón ni a quién. Y la razón viajaba en `outcome`,
+no en `error`, que es la clave canónica del fallo desde 5a. Ahora el fallo lleva
+`error` (`consent_missing`, `message_missing`, `destination_unresolved`,
+`permission_denied`, `invalid_argument`, `no_modem`, `failed`), el éxito lleva
+`status`, y `destination_name` / `destination_number` están publicadas. `sent`
+duplicaba `success` y `message_characters` no tenía consumidor: se borraron. La
+regla de esta sección sigue en pie —el payload no es la respuesta— y gana una
+condición: **tiene que llegar**.
+
 ### 6. El permiso entra en el lote del arranque
 
 `SEND_SMS` se declara en el manifest y se pide en

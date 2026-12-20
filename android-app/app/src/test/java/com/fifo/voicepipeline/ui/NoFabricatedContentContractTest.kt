@@ -4,6 +4,7 @@ import com.fifo.voicepipeline.data.model.CommunityActivityItem
 import com.fifo.voicepipeline.data.modules.CommunityModule
 import com.fifo.voicepipeline.data.modules.InMemoryCommunityStorageAdapter
 import com.fifo.voicepipeline.data.modules.NoopCommunityRemote
+import com.fifo.voicepipeline.network.ToolPayloadFilter
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Assert.assertEquals
@@ -341,10 +342,13 @@ class NoFabricatedContentContractTest {
     }
 
     /**
-     * La razón de un fallo tiene que llegar al modelo. `compactData` filtra las claves del
-     * resultado de herramienta por una lista explícita: si `error` no está ahí, el modelo
-     * recibe `success = false` sin nada y rellena el hueco solo —peor que la oración fija,
-     * porque la mentira la compone cada vez.
+     * La razón de un fallo tiene que llegar al modelo, y el filtro que corre en producción
+     * tiene que ser el mismo que lee esta guarda (#46 5a/5d).
+     *
+     * Si `error` no está en la lista, el modelo recibe `success = false` sin nada y rellena
+     * el hueco solo —peor que la oración fija, porque la mentira la compone cada vez. Y si
+     * el embudo vuelve a filtrar con una lista propia, esta guarda leería un contrato que
+     * ya no es el que viaja.
      */
     @Test
     fun `la razon del fallo no la descarta el filtro de herramientas`() {
@@ -353,20 +357,30 @@ class NoFabricatedContentContractTest {
             "el filtro de claves del resultado de herramienta descartó la razón del fallo: " +
                 "${FAILURE_FACT_KEYS - published}. Un `success = false` sin `error` ni `detail` " +
                 "no es un hecho narrable: el modelo ve el bool vacío y se inventa la explicación. " +
-                "Sumala a la lista del filtro en `GroqDialogClient` (no borres la aserción).",
+                "Sumala a `ToolPayloadFilter.PUBLISHED_KEYS` (no borres la aserción).",
             FAILURE_FACT_KEYS,
             FAILURE_FACT_KEYS.intersect(published),
+        )
+        assertTrue(
+            "el embudo dejó de usar el dueño del filtro: una segunda lista inline se desalinea " +
+                "de este contrato sin que nada se ponga rojo (#46 5d).",
+            codeWithoutComments("network/GroqDialogClient.kt")
+                .contains("ToolPayloadFilter.compact(result.data)"),
         )
     }
 
     /**
-     * Las cuatro habilidades que 5c convirtió devuelven su hecho, y ese hecho tiene que
-     * llegar entero (#46 5c).
+     * Las habilidades convertidas devuelven su hecho, y ese hecho tiene que llegar entero
+     * (#46 5c/5d).
      *
      * Borrar la oración no basta: un `success = false` con `data` vacío —o con claves que
-     * `compactData` descarta— le deja al modelo un hueco que rellena solo, y esa mentira la
+     * el filtro descarta— le deja al modelo un hueco que rellena solo, y esa mentira la
      * compone cada vez en vez de repetirse fija. Es el mismo defecto que 5a midió en el
-     * camino mecánico, acá medido sobre las cuatro habilidades que sí pasan por el modelo.
+     * camino mecánico, acá medido sobre habilidades que sí pasan por el modelo.
+     *
+     * `SendSmsSkill` es el caso que 5d cerró: no tenía oración, pero su razón viajaba en
+     * `outcome` y ninguna de sus cinco claves estaba publicada, así que el modelo recibía
+     * un objeto vacío lo mismo si el mensaje salió que si faltó consentimiento.
      *
      * El conteo por archivo es parte del contrato: `ReminderSkill` tiene tres bloques para
      * cuatro fallos porque `complete` y `delete` comparten el helper `notFound`, y dos de
@@ -640,16 +654,12 @@ class NoFabricatedContentContractTest {
             .replace(Regex("//[^\\n]*"), "")
 
     /**
-     * Las claves que `compactData` deja llegar al modelo. Las dos guardas de fallo leen
-     * esta misma lista: una copia por guarda es como se desalinean el filtro y el contrato.
+     * Las claves que el modelo recibe de una herramienta. Las dos guardas de fallo leen
+     * el mismo conjunto que usa el filtro en producción: una copia por guarda —o una
+     * regex sobre el fuente— es como se desalinean el contrato y lo que de verdad viaja.
+     * Desde #46 5d el filtro tiene dueño (`ToolPayloadFilter`) y se puede ejecutar.
      */
-    private fun publishedToolKeys(): Set<String> {
-        val filter = Regex("filterKeys\\s*\\{[\\s\\S]*?listOf\\(([\\s\\S]*?)\\)\\s*\\}")
-            .find(codeWithoutComments("network/GroqDialogClient.kt"))
-        assertTrue("no se encontró el filtro de compactData", filter != null)
-        return Regex("\"([a-z_]+)\"").findAll(filter!!.groupValues[1])
-            .map { it.groupValues[1] }.toSet()
-    }
+    private fun publishedToolKeys(): Set<String> = ToolPayloadFilter.PUBLISHED_KEYS
 
     /**
      * Cada `executeSkill(...)` del fuente como `mano:perilla`, en el orden en que aparece.
@@ -1412,12 +1422,20 @@ class NoFabricatedContentContractTest {
          */
         val TALKING_FAILURE_RATCHET = emptyMap<String, Int>()
 
-        /** Las cuatro habilidades que 5c convirtió, y sus ramas de fallo contadas por bloque. */
+        /**
+         * Las habilidades cuyas ramas de fallo tienen que ser narrables, contadas por bloque.
+         *
+         * Las cuatro primeras las convirtió 5c. `SendSmsSkill` entra en 5d: ya devolvía
+         * `spokenFeedback` vacío, pero su razón viajaba en `outcome` y sus cinco claves no
+         * estaban en el filtro, así que el modelo recibía `data = {}`. Tiene dos bloques de
+         * fallo: el veredicto del módem y el helper `refused`.
+         */
         val CONVERTED_SKILLS = listOf(
             "skills/ContactsSkill.kt",
             "skills/NavigationDirectionsSkill.kt",
             "skills/ReminderSkill.kt",
             "skills/WebSearchSkill.kt",
+            "skills/SendSmsSkill.kt",
         )
 
         val CONVERTED_FAILURE_BLOCKS = mapOf(
@@ -1425,6 +1443,7 @@ class NoFabricatedContentContractTest {
             "skills/NavigationDirectionsSkill.kt" to 1,
             "skills/ReminderSkill.kt" to 3,
             "skills/WebSearchSkill.kt" to 2,
+            "skills/SendSmsSkill.kt" to 2,
         )
     }
 }

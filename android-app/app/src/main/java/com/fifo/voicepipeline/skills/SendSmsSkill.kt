@@ -23,9 +23,12 @@ import com.fifo.voicepipeline.data.sms.SmsSenderPort
  *    texto le llegaría a otra persona de verdad. Por eso esta skill ni siquiera
  *    recibe `UserIdentityModule` — no tiene de dónde leer
  *    `profile.emergencyContactPhone`.
- * 3. **El payload no es la respuesta.** `spokenFeedback` queda vacío en todos los
- *    caminos, también en el fallo: el modelo recibe el hecho y lo redacta
- *    (#46 4d).
+ * 3. **El payload no es la respuesta, y tiene que llegar.** `spokenFeedback` queda
+ *    vacío en todos los caminos, también en el fallo: el modelo recibe el hecho y lo
+ *    redacta (#46 4d). La razón va en `error` y el veredicto del módem en `status`,
+ *    que son las claves que `ToolPayloadFilter` publica: con `outcome` y `sent` el
+ *    filtro descartaba el payload entero y el modelo recibía `data = {}` lo mismo si
+ *    el mensaje salió que si faltó consentimiento (#46 5d).
  */
 class SendSmsSkill(
     private val relationalGraph: RelationalGraphModule,
@@ -121,32 +124,41 @@ class SendSmsSkill(
             ?: return refused("destination_unresolved", destinationName = contactName.ifBlank { null })
 
         val outcome = smsSender.send(destination.number, message)
-        val sent = outcome == SmsSendOutcome.SENT
+        if (outcome != SmsSendOutcome.SENT) {
+            return SkillResult(
+                success = false,
+                spokenFeedback = "",
+                data = mapOf(
+                    "error" to outcome.name.lowercase(),
+                    "destination_name" to destination.name,
+                    "destination_number" to destination.number,
+                ),
+            )
+        }
 
         return SkillResult(
-            success = sent,
+            success = true,
             spokenFeedback = "",
             data = mapOf(
-                "sent" to sent,
-                "outcome" to outcome.name.lowercase(),
+                "status" to outcome.name.lowercase(),
                 "destination_name" to destination.name,
                 "destination_number" to destination.number,
-                "message_characters" to message.length,
             ),
         )
     }
 
     /**
      * Un hecho para el modelo, nunca una frase: dice qué faltó y no inventa que se
-     * mandó algo.
+     * mandó algo. La razón va en `error`, que es la clave que el filtro publica para
+     * cualquier fallo; el nombre solo viaja si se supo a quién se buscaba (#46 5d).
      */
     private fun refused(reason: String, destinationName: String?) = SkillResult(
         success = false,
         spokenFeedback = "",
-        data = mapOf(
-            "sent" to false,
-            "outcome" to reason,
-            "destination_name" to destinationName,
-        ),
+        data = if (destinationName.isNullOrBlank()) {
+            mapOf("error" to reason)
+        } else {
+            mapOf("error" to reason, "destination_name" to destinationName)
+        },
     )
 }
