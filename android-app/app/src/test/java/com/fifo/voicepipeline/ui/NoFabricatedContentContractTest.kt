@@ -348,11 +348,7 @@ class NoFabricatedContentContractTest {
      */
     @Test
     fun `la razon del fallo no la descarta el filtro de herramientas`() {
-        val filter = Regex("filterKeys\\s*\\{[\\s\\S]*?listOf\\(([\\s\\S]*?)\\)\\s*\\}")
-            .find(codeWithoutComments("network/GroqDialogClient.kt"))
-        assertTrue("no se encontró el filtro de compactData", filter != null)
-        val published = Regex("\"([a-z_]+)\"").findAll(filter!!.groupValues[1])
-            .map { it.groupValues[1] }.toSet()
+        val published = publishedToolKeys()
         assertEquals(
             "el filtro de claves del resultado de herramienta descartó la razón del fallo: " +
                 "${FAILURE_FACT_KEYS - published}. Un `success = false` sin `error` ni `detail` " +
@@ -364,16 +360,66 @@ class NoFabricatedContentContractTest {
     }
 
     /**
-     * El trinquete de fallos con oración no crece (#46 5b).
+     * Las cuatro habilidades que 5c convirtió devuelven su hecho, y ese hecho tiene que
+     * llegar entero (#46 5c).
      *
-     * 5a fijó el camino mecánico y los dos embudos; 5b fijó la familia de crisis de
-     * `ProfileDatabaseSkill`, que pasó de 12 oraciones a cero. Lo que queda es una familia
-     * medida de habilidades que sí pasan por el modelo —ahí el payload es pista y respaldo, no
-     * locución directa— y se deja declarada, no ignorada: cada archivo puede seguir con sus
-     * oraciones contadas, pero ninguna nueva entra y una que se corrija tiene que aparecer aquí
-     * con su número.
+     * Borrar la oración no basta: un `success = false` con `data` vacío —o con claves que
+     * `compactData` descarta— le deja al modelo un hueco que rellena solo, y esa mentira la
+     * compone cada vez en vez de repetirse fija. Es el mismo defecto que 5a midió en el
+     * camino mecánico, acá medido sobre las cuatro habilidades que sí pasan por el modelo.
      *
-     * Recorre todo el fuente, no solo `skills/`: la medida se hizo sobre el árbol completo.
+     * El conteo por archivo es parte del contrato: `ReminderSkill` tiene tres bloques para
+     * cuatro fallos porque `complete` y `delete` comparten el helper `notFound`, y dos de
+     * esos bloques son los datos que faltan (`title`, `time_str`) que antes se inventaban.
+     * Si alguien borra una rama de fallo para pasar la guarda, el conteo se cae.
+     */
+    @Test
+    fun `todo fallo de las habilidades convertidas lleva un hecho que el filtro publica`() {
+        val published = publishedToolKeys()
+        val offenders = mutableListOf<String>()
+        val counts = mutableMapOf<String, Int>()
+        for (relative in CONVERTED_SKILLS) {
+            var n = 0
+            for ((index, block) in balancedCalls(codeWithoutComments(relative), "SkillResult(").withIndex()) {
+                if (!block.contains("success = false")) continue
+                n++
+                val keys = Regex("\"([a-z_]+)\"\\s+to\\s").findAll(block)
+                    .map { it.groupValues[1] }.toSet()
+                if ("error" !in keys) {
+                    offenders += "$relative#${index + 1}: fallo sin `error` ($keys)"
+                }
+                val hidden = keys - published
+                if (hidden.isNotEmpty()) {
+                    offenders += "$relative#${index + 1}: claves que el filtro descarta ($hidden)"
+                }
+            }
+            counts[relative] = n
+        }
+        assertEquals(
+            "un fallo de las habilidades convertidas no es narrable: $offenders. La razón va en " +
+                "`error` (y `detail` si hay excepción) y toda clave del payload tiene que estar en " +
+                "el filtro de `compactData`; si no, el modelo recibe el bool vacío y compone la " +
+                "explicación solo (#46 5a/5c).",
+            emptyList<String>(),
+            offenders,
+        )
+        assertEquals(
+            "cambió el número de ramas de fallo por archivo: $counts. Borrar una rama para pasar " +
+                "la guarda no es arreglarla: el fallo tiene que seguir existiendo como hecho.",
+            CONVERTED_FAILURE_BLOCKS,
+            counts,
+        )
+    }
+
+    /**
+     * Ningún fallo de `src/main` devuelve una oración armada (#46 5c).
+     *
+     * El trinquete se midió tres veces: 19 fallos con oración en 5 archivos antes de 5b, 7 en 4
+     * después, 0 en 0 ahora. La tabla queda vacía y el barrido sigue siendo del árbol completo,
+     * no solo de `skills/`: una frase escrita en un `catch` de la red o del pipeline cuenta igual.
+     *
+     * Lo que esta guarda no ve: una oración construida en una variable. Para eso están las
+     * pruebas de comportamiento de cada habilidad y la guarda de claves publicables.
      */
     @Test
     fun `el trinquete de fallos con oracion no crece`() {
@@ -397,10 +443,10 @@ class NoFabricatedContentContractTest {
         assertEquals(
             "el trinquete de fallos con oración armada cambió: $counts. La regla es que un fallo " +
                 "devuelve su hecho (`spokenFeedback = \"\"` con `error` y `detail` en `data`) y la " +
-                "oración la compone el modelo. Si corrigió una habilidad de la lista, bájale el " +
-                "conteo aquí; si una nueva apareció, conviértala en hecho en vez de ampliar la lista. " +
-                "Las que quedan son habilidades que pasan por el modelo, donde el payload es pista " +
-                "y respaldo —eso es una decisión pendiente de #46, no un permiso.",
+                "oración la compone el modelo. El trinquete está en cero: no hay una familia " +
+                "tolerada a la que sumar la frase nueva. Conviértala en hecho y deje la razón en " +
+                "una clave que `compactData` publique. La oración escrita solo corresponde al " +
+                "fallback tipado sin modelo (`DialogTurn.Unavailable`, ADR-0059).",
             TALKING_FAILURE_RATCHET,
             counts,
         )
@@ -592,6 +638,18 @@ class NoFabricatedContentContractTest {
         readSource(relative)
             .replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
             .replace(Regex("//[^\\n]*"), "")
+
+    /**
+     * Las claves que `compactData` deja llegar al modelo. Las dos guardas de fallo leen
+     * esta misma lista: una copia por guarda es como se desalinean el filtro y el contrato.
+     */
+    private fun publishedToolKeys(): Set<String> {
+        val filter = Regex("filterKeys\\s*\\{[\\s\\S]*?listOf\\(([\\s\\S]*?)\\)\\s*\\}")
+            .find(codeWithoutComments("network/GroqDialogClient.kt"))
+        assertTrue("no se encontró el filtro de compactData", filter != null)
+        return Regex("\"([a-z_]+)\"").findAll(filter!!.groupValues[1])
+            .map { it.groupValues[1] }.toSet()
+    }
 
     /**
      * Cada `executeSkill(...)` del fuente como `mano:perilla`, en el orden en que aparece.
@@ -1341,17 +1399,31 @@ class NoFabricatedContentContractTest {
         val FAILURE_FACT_KEYS = setOf("skill", "error", "detail")
 
         /**
-         * La familia medida que todavía devuelve una oración en un fallo (#46 5b).
+         * El trinquete llegó a cero (#46 5c).
          *
-         * Contado sobre el fuente sin comentarios de `origin/main` después de 5b: 19 fallos con
-         * oración en 5 archivos, de los cuales 12 eran la familia de crisis de
-         * `ProfileDatabaseSkill` (ahora 0). Quedan 7 en 4 habilidades que sí pasan por el modelo.
-         * Un conteo que baje hay que reflejarlo aquí; uno que suba es un fallo sin arreglar.
+         * 5a fijó el camino mecánico y los dos embudos (19 fallos con oración en 5 archivos);
+         * 5b convirtió la familia de crisis de `ProfileDatabaseSkill` (12 → 0, quedaron 7 en 4
+         * habilidades); 5c convirtió esas cuatro —`ContactsSkill`, `NavigationDirectionsSkill`,
+         * `ReminderSkill`, `WebSearchSkill`— y el barrido de todo `src/main` da 0 en 0 archivos.
+         *
+         * Queda vacío a propósito: ya no hay una familia tolerada. Cualquier oración armada en
+         * un fallo es un fallo sin arreglar, no una entrada nueva de esta tabla. Lo que sigue
+         * abierto es otra cosa y se mide aparte: las claves que `compactData` no publica.
          */
-        val TALKING_FAILURE_RATCHET = mapOf(
+        val TALKING_FAILURE_RATCHET = emptyMap<String, Int>()
+
+        /** Las cuatro habilidades que 5c convirtió, y sus ramas de fallo contadas por bloque. */
+        val CONVERTED_SKILLS = listOf(
+            "skills/ContactsSkill.kt",
+            "skills/NavigationDirectionsSkill.kt",
+            "skills/ReminderSkill.kt",
+            "skills/WebSearchSkill.kt",
+        )
+
+        val CONVERTED_FAILURE_BLOCKS = mapOf(
             "skills/ContactsSkill.kt" to 2,
             "skills/NavigationDirectionsSkill.kt" to 1,
-            "skills/ReminderSkill.kt" to 2,
+            "skills/ReminderSkill.kt" to 3,
             "skills/WebSearchSkill.kt" to 2,
         )
     }

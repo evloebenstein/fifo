@@ -144,7 +144,7 @@ class FifoSkillRegistry(
             relationalGraph = graph.relationalGraph,
             identity = graph.identity
         ))
-        registerSkill(WebSearchSkill(context, locationAdapter))
+        registerSkill(WebSearchSkill(locationAdapter))
         Log.i(TAG, "Inicializado FifoSkillRegistry con ${skills.size} herramientas.")
     }
 

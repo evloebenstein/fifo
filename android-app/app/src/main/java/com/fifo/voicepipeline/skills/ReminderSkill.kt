@@ -76,10 +76,7 @@ class ReminderSkill(
                 }
 
                 if (target == null) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "No encontré ese recordatorio pendiente para marcarlo como completado."
-                    )
+                    return notFound("complete", title)
                 }
 
                 memory.completeReminder(userId, target.id)
@@ -99,10 +96,7 @@ class ReminderSkill(
                 } else null
 
                 if (target == null) {
-                    return SkillResult(
-                        success = false,
-                        spokenFeedback = "No encontré ese recordatorio para eliminarlo."
-                    )
+                    return notFound("delete", title)
                 }
 
                 memory.removeReminder(userId, target.id)
@@ -132,21 +126,34 @@ class ReminderSkill(
             }
 
             else -> { // "set"
-                val taskTitle = title.ifBlank { "Recordatorio" }
-                val timeStr = args["time_str"]?.toString()?.trim() ?: "en un momento"
+                if (title.isBlank()) {
+                    return SkillResult(
+                        success = false,
+                        spokenFeedback = "",
+                        data = mapOf("action" to "set", "error" to "missing_reminder_title")
+                    )
+                }
+                val timeStr = args["time_str"]?.toString()?.trim() ?: ""
+                if (timeStr.isBlank()) {
+                    return SkillResult(
+                        success = false,
+                        spokenFeedback = "",
+                        data = mapOf("action" to "set", "error" to "missing_reminder_time", "title" to title)
+                    )
+                }
                 val category = args["category"]?.toString()?.trim() ?: "hobby"
 
                 // 1. Verificar si el recordatorio menciona un contacto del grafo relacional
-                var enrichedTitle = taskTitle
-                val foundContact = relationalGraph.findContactByRoleOrName(taskTitle)
-                if (foundContact != null && !taskTitle.contains(foundContact.contactName, ignoreCase = true)) {
-                    enrichedTitle = "$taskTitle (${foundContact.contactName})"
+                var enrichedTitle = title
+                val foundContact = relationalGraph.findContactByRoleOrName(title)
+                if (foundContact != null && !title.contains(foundContact.contactName, ignoreCase = true)) {
+                    enrichedTitle = "$title (${foundContact.contactName})"
                 }
 
                 // 2. Verificar si coincide con una rutina diaria conocida
                 val matchingRoutine = memory.dailyRoutines.value.firstOrNull { routine ->
                     val normRoutine = routine.routineName.lowercase()
-                    val normTitle = taskTitle.lowercase()
+                    val normTitle = title.lowercase()
                     val titleWords = normTitle.split(" ", "-", "_").filter { it.length > 3 }
                     normTitle.contains(normRoutine) || normRoutine.contains(normTitle) ||
                     titleWords.any { normRoutine.contains(it) }
@@ -180,4 +187,15 @@ class ReminderSkill(
             }
         }
     }
+
+    /** El recordatorio que no existe es un hecho: qué se buscó y que no estaba (#46 5c). */
+    private fun notFound(action: String, title: String): SkillResult = SkillResult(
+        success = false,
+        spokenFeedback = "",
+        data = if (title.isBlank()) {
+            mapOf("action" to action, "error" to "reminder_not_found")
+        } else {
+            mapOf("action" to action, "error" to "reminder_not_found", "title" to title)
+        }
+    )
 }

@@ -164,8 +164,8 @@ class ContactsSkill(
 
             return SkillResult(
                 success = false,
-                spokenFeedback = "No se encontró a '$query' en contactos.",
-                data = mapOf("query" to query, "found" to false)
+                spokenFeedback = "",
+                data = mapOf("action" to action, "query" to query, "error" to "contact_not_found")
             )
         }
 
@@ -181,8 +181,8 @@ class ContactsSkill(
             }
             return SkillResult(
                 success = false,
-                spokenFeedback = "Permiso de contactos no concedido.",
-                data = mapOf("has_permission" to false)
+                spokenFeedback = "",
+                data = mapOf("action" to action, "error" to "contacts_permission_denied")
             )
         }
 
@@ -246,7 +246,7 @@ class ContactsSkill(
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error buscando contacto '$searchTerm': ${e.message}")
+            Log.e(TAG, "Error buscando contacto: ${e.javaClass.simpleName}")
             null
         }
     }
