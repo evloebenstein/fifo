@@ -70,7 +70,8 @@ REGLAS:
    - Cuando diga que está listo o quiera seguir, usa action=resume, retoma la guía y resume en una frase el destino y los encargos pendientes.
    - Si corrige la ruta o dice que Fifo se equivocó, usa action=correct, reconócelo sin excusas y reorienta con la orientación y la distancia reales; si falta contexto del lugar, investígalo con 'web_search' antes de afirmar.
    - Puede conversar de otros temas sin perder la ruta: responde esa conversación y retoma el acompañamiento cuando corresponda.
-9. AUDIO DUDOSO: si lo transcrito parece ruido, está en otro idioma o son palabras sueltas sin sentido, no adivines un tema ni inventes una respuesta: responde una sola frase breve pidiendo que la repitan."""
+9. AUDIO DUDOSO: si lo transcrito parece ruido, está en otro idioma o son palabras sueltas sin sentido, no adivines un tema ni inventes una respuesta: responde una sola frase breve pidiendo que la repitan.
+10. RESULTADO DE UNA HERRAMIENTA: redacta tú con los hechos de 'data' (números, nombres, títulos, extractos, fuentes). 'fallback_phrase' es la oración de respaldo que solo se locuta si tú no respondes: NO es tu respuesta, no la repitas ni la parafrasees. Si 'success' es false, di con calma qué no se pudo hacer según 'error' y 'detail'; nunca anuncies un éxito que no ocurrió."""
 
         private const val PRIMARY_MODEL = "qwen/qwen3.8-27b"
 
@@ -367,18 +368,15 @@ REGLAS:
                         lastSpokenFallback = result.spokenFeedback
                     }
 
-                    val compactData = ToolPayloadFilter.compact(result.data)
-                    val toolPayload = mapOf(
-                        "success" to result.success,
-                        "spoken_feedback" to result.spokenFeedback,
-                        "data" to compactData
-                    )
+                    // El sobre lo arma el dueño del filtro (#46 5f): incluye
+                    // `additionalData`, que antes no leía nadie, y nombra la frase de la
+                    // skill como respaldo, no como respuesta.
                     toolResultMessages.add(
                         mapOf(
                             "role" to "tool",
                             "tool_call_id" to callId,
                             "name" to toolName,
-                            "content" to gson.toJson(toolPayload)
+                            "content" to gson.toJson(ToolPayloadFilter.toolPayload(result))
                         )
                     )
                 }
@@ -447,15 +445,15 @@ REGLAS:
                                 }
                                 val res = skillRegistry.executeSkill(toolName, argsMap)
                                 if (res.spokenFeedback.isNotBlank()) lastSpokenFallback = res.spokenFeedback
-                                // La segunda ronda filtra igual que la primera (#46 5e): con
-                                // `res.data` crudo el mismo payload llegaba distinto según si la
-                                // herramienta se encadenó o no, y el contrato dependía del camino.
+                                // El mismo sobre que la primera ronda (#46 5e/5f): ni el
+                                // filtro ni el nombre de la frase pueden depender de si la
+                                // herramienta se encadenó.
                                 secondToolResults.add(
                                     mapOf(
                                         "role" to "tool",
                                         "tool_call_id" to callId,
                                         "name" to toolName,
-                                        "content" to gson.toJson(mapOf("success" to res.success, "spoken_feedback" to res.spokenFeedback, "data" to ToolPayloadFilter.compact(res.data)))
+                                        "content" to gson.toJson(ToolPayloadFilter.toolPayload(res))
                                     )
                                 )
                             }
