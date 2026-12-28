@@ -229,6 +229,44 @@ class VoiceSessionFastPathTest {
         )
     }
 
+    /**
+     * El localizador sin última ubicación conocida no tiene frase: `FindFifoDeviceSkill`
+     * devuelve `success = false`, `spokenFeedback` vacío y el hecho de que no hay registro
+     * (#46 5e). Al pasar la narración por el mismo filtro que las herramientas, una clave no
+     * publicada desaparece: el modelo recibiría el encargo de informar sin saber qué pasó
+     * ni cuándo se vio al robot.
+     */
+    @Test
+    fun testLocatorFactsReachTheModelThroughTheSameFilter() = runTest(testDispatcher) {
+        val s = session(fastPath = { text ->
+            seamCalls += text
+            SkillResult(
+                success = false,
+                spokenFeedback = "",
+                data = mapOf(
+                    "status" to "disconnected",
+                    "error" to "no_last_location",
+                    "last_seen_time" to "18:40",
+                    "last_address" to "Av. Providencia 123",
+                    "latitude" to 0.0,
+                    "longitude" to 0.0
+                )
+            )
+        })
+
+        s.processUserUtterance("Fifo, ¿dónde estás?")
+        testDispatcher.scheduler.runCurrent()
+
+        val prompt = cognition.receivedQueries.single()
+        assertTrue("el fallo no llegó al modelo: $prompt", prompt.contains("error=no_last_location"))
+        assertTrue("la dirección no llegó al modelo: $prompt", prompt.contains("last_address=Av. Providencia 123"))
+        assertTrue("la hora del último contacto no llegó al modelo: $prompt", prompt.contains("last_seen_time=18:40"))
+        assertTrue(
+            "un fallo se le encargó al modelo como si hubiera salido: $prompt",
+            prompt.contains("no pudo completarla")
+        )
+    }
+
     @Test
     fun testWithoutKeepListeningTheWindowStaysClosed() = runTest(testDispatcher) {
         val s = session()

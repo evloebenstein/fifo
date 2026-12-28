@@ -426,6 +426,54 @@ class NoFabricatedContentContractTest {
     }
 
     /**
+     * Los tres caminos que le muestran un resultado al modelo usan el mismo filtro (#46 5e).
+     *
+     * Medido sobre `91aa709`: la primera ronda de herramientas filtraba, la segunda
+     * (encadenada) mandaba `res.data` crudo y `factPromptFor` tenía su propia lista de
+     * exclusión. El mismo payload llegaba distinto según el camino, así que lo que el modelo
+     * veía dependía de por dónde entraba la persona. La guarda de cableado de 5d no lo veía:
+     * busca `compact(result.data)` y la segunda ronda usa `res`.
+     *
+     * La prohibición de serializar crudo es la parte que muerde ante un camino nuevo en el
+     * embudo: un cuarto sitio ahí que mande `data` sin filtrar pone esto rojo aunque nadie
+     * toque los tres conocidos. Un archivo nuevo no lo cubre: esta guarda lee dos archivos.
+     */
+    @Test
+    fun `los tres caminos que hablan con el modelo usan el mismo filtro`() {
+        val funnel = codeWithoutComments("network/GroqDialogClient.kt")
+        val seam = codeWithoutComments("pipeline/session/SpeechCognitionSeam.kt")
+        val missing = mutableListOf<String>()
+        if (!funnel.contains("ToolPayloadFilter.compact(result.data)")) {
+            missing += "GroqDialogClient: primera ronda de herramientas"
+        }
+        if (!funnel.contains("ToolPayloadFilter.compact(res.data)")) {
+            missing += "GroqDialogClient: segunda ronda (encadenada)"
+        }
+        if (!seam.contains("ToolPayloadFilter.compact(result.data)")) {
+            missing += "SpeechCognitionSeam: narración del hecho del fast-path"
+        }
+        assertEquals(
+            "un camino dejó de usar el dueño del filtro: $missing. Sin eso el modelo recibe el " +
+                "payload crudo por ese camino y filtrado por los otros, y el mismo hecho cambia " +
+                "según por dónde entró la persona (#46 5e).",
+            emptyList<String>(),
+            missing,
+        )
+        val raw = Regex("\"data\"\\s+to\\s+(?:res|result)\\.data\\b")
+        assertTrue(
+            "una serialización manda `data` crudo al modelo: " +
+                "${raw.findAll(funnel).map { it.value }.toList()}. Tiene que pasar por " +
+                "`ToolPayloadFilter.compact`.",
+            raw.findAll(funnel).none(),
+        )
+        assertTrue(
+            "la narración del hecho volvió a leer `result.data` sin filtrar: este camino usa el " +
+                "mismo dueño que el de herramientas (#46 5e).",
+            !seam.contains("result.data.entries"),
+        )
+    }
+
+    /**
      * Ningún fallo de `src/main` devuelve una oración armada (#46 5c).
      *
      * El trinquete se midió tres veces: 19 fallos con oración en 5 archivos antes de 5b, 7 en 4

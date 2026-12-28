@@ -1,6 +1,7 @@
 package com.fifo.voicepipeline.pipeline.session
 
 import com.fifo.voicepipeline.data.model.DialogTurn
+import com.fifo.voicepipeline.network.ToolPayloadFilter
 import com.fifo.voicepipeline.skills.FifoSkillRegistry
 import com.fifo.voicepipeline.skills.SkillResult
 
@@ -22,12 +23,6 @@ internal fun dialogPromptFor(query: String): String =
     if (query.isBlank() || query.equals("fifo", ignoreCase = true)) WAKE_ONLY_PROMPT else query
 
 /**
- * Banderas de control del pipeline: dicen qué hace la app después del turno, no qué
- * pasó. No se le muestran al modelo porque no son un hecho que valga la pena narrar.
- */
-private val CONTROL_FACT_KEYS = setOf("keep_listening")
-
-/**
  * Cómo se le pide al modelo que narre una acción que el fast-path ya resolvió (#46 4d, #46 5a).
  *
  * El hecho viaja como dato y la instrucción es «no lo vuelvas a ejecutar», nunca «di
@@ -39,6 +34,11 @@ private val CONTROL_FACT_KEYS = setOf("keep_listening")
  * teléfono no es un estado de fallback (no es falta de red ni de cuota), así que también
  * lo redacta el modelo; la oración plantilla solo suena si el modelo no está, por
  * [DialogTurn.Unavailable].
+ *
+ * El hecho se filtra con el mismo dueño que el camino de herramientas (`ToolPayloadFilter`,
+ * #46 5e). Antes esta función tenía su propia lista de exclusión, así que lo que el modelo
+ * veía dependía de por dónde entraba el turno. Las banderas de control que solo lee el
+ * pipeline (`keep_listening`) no están publicadas, y por eso no se narran.
  */
 internal fun factPromptFor(query: String, result: SkillResult): String = buildString {
     append(query)
@@ -50,8 +50,7 @@ internal fun factPromptFor(query: String, result: SkillResult): String = buildSt
         append("ejecutar ni digas que quedó hecha. Comunica en una sola frase breve lo que el hecho ")
         append("indica, sin inventar un motivo que no esté ahí.")
     }
-    val facts = result.data.entries
-        .filterNot { it.key in CONTROL_FACT_KEYS }
+    val facts = ToolPayloadFilter.compact(result.data).entries
         .joinToString(", ") { (key, value) -> "$key=$value" }
     if (facts.isNotBlank()) {
         append(if (result.success) "\nHecho ejecutado: " else "\nLo que la app registró: ")

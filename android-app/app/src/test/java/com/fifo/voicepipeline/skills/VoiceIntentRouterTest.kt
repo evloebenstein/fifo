@@ -5,6 +5,7 @@ import com.fifo.voicepipeline.data.session.ContinuousListeningState
 import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.InMemoryLocationAdapter
 import com.fifo.voicepipeline.location.NearbyPlaceMatch
+import com.fifo.voicepipeline.network.ToolPayloadFilter
 import com.fifo.voicepipeline.pipeline.session.CallAction
 import com.fifo.voicepipeline.ui.model.CurrentLocationInfo
 import kotlinx.coroutines.runBlocking
@@ -292,6 +293,68 @@ class VoiceIntentRouterTest {
         assertEquals("", result?.spokenFeedback)
         assertEquals("on", result?.data?.get("continuous_listening"))
         assertEquals(listOf("continuous_listening"), recorded)
+    }
+
+    /**
+     * Los hechos de las tres ramas sin herramienta sobreviven al filtro que ve el modelo
+     * (#46 5e). `factPromptFor` manda el payload por `ToolPayloadFilter`, así que una clave
+     * no publicada es un encargo sin hecho: al modelo se le pide narrar que la ruta empezó
+     * y no se le dice hacia dónde. La bandera de la ventana no es un hecho y no se narra.
+     */
+    @Test
+    fun testRouterFactsSurviveTheFilterTheModelSees() = runBlocking {
+        val listening = ContinuousListeningState()
+        val annotated = VoiceIntentRouter(navigationManager, listening)
+        val executor: suspend (String, Map<String, Any?>) -> SkillResult = { _, _ ->
+            fail("Estas ramas no pasan por una skill: no hay herramienta que las redacte")
+            SkillResult(success = true, spokenFeedback = "ok")
+        }
+
+        val continuo = ToolPayloadFilter.compact(
+            annotated.routeFastIntent("Fifo, modo continuo", executor)!!.data
+        )
+        assertEquals("el modo continuo no llegó al modelo: $continuo", "on", continuo["continuous_listening"])
+
+        navigationManager.setPendingDestination(
+            NearbyPlaceMatch(
+                name = "Farmacia Los Aromos",
+                road = "Av. Providencia",
+                houseNumber = "123",
+                neighbourhood = "Providencia",
+                suburb = "Providencia",
+                city = "Santiago",
+                latitude = -33.43,
+                longitude = -70.62,
+                distanceMeters = 180,
+                bearing = 90f,
+                cardinalDirection = "hacia el oriente",
+                walkingMinutes = 2,
+                drivingMinutes = 1,
+                blocks = 1,
+                fullAddressText = "Av. Providencia 123, Providencia"
+            )
+        )
+        val iniciada = ToolPayloadFilter.compact(
+            annotated.routeFastIntent("sí, guíame", executor)!!.data
+        )
+        assertEquals(
+            "el destino de la ruta no llegó al modelo: $iniciada",
+            "Farmacia Los Aromos",
+            iniciada["navigation_started"],
+        )
+        assertFalse(
+            "la bandera de la ventana se le mostró al modelo como si fuera un hecho: $iniciada",
+            iniciada.containsKey("keep_listening"),
+        )
+
+        val cancelada = ToolPayloadFilter.compact(
+            annotated.routeFastIntent("cancela la ruta", executor)!!.data
+        )
+        assertEquals(
+            "qué ruta se canceló no llegó al modelo: $cancelada",
+            "Farmacia Los Aromos",
+            cancelada["navigation_cancelled"],
+        )
     }
 
     /**

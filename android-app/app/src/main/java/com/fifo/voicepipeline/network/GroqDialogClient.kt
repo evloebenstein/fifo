@@ -447,12 +447,15 @@ REGLAS:
                                 }
                                 val res = skillRegistry.executeSkill(toolName, argsMap)
                                 if (res.spokenFeedback.isNotBlank()) lastSpokenFallback = res.spokenFeedback
+                                // La segunda ronda filtra igual que la primera (#46 5e): con
+                                // `res.data` crudo el mismo payload llegaba distinto según si la
+                                // herramienta se encadenó o no, y el contrato dependía del camino.
                                 secondToolResults.add(
                                     mapOf(
                                         "role" to "tool",
                                         "tool_call_id" to callId,
                                         "name" to toolName,
-                                        "content" to gson.toJson(mapOf("success" to res.success, "spoken_feedback" to res.spokenFeedback, "data" to res.data))
+                                        "content" to gson.toJson(mapOf("success" to res.success, "spoken_feedback" to res.spokenFeedback, "data" to ToolPayloadFilter.compact(res.data)))
                                     )
                                 )
                             }

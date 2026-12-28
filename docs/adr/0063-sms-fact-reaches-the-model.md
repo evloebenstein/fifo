@@ -112,6 +112,15 @@ es una rama contable, no un valor que a veces es falso.
   de fallo, 24 con `data` literal y todas sus claves publicadas, 2 con `data`
   condicional cubiertos por la guarda, **0 con claves ocultas**.
 
+  **Enmienda (5e, ADR-0064):** ese cero cuenta **fallos con `success = false`
+  literal**. Cuatro sitios calculan el éxito y el censo no los clasificaba como
+  fallo: `FindFifoDeviceSkill:87` (`hasCoordinates`) y `NavigationDirectionsSkill:138`,
+  `:207`, `:302`. El primero sí llega a la narración del hecho y sus dos claves
+  (`last_address`, `last_seen_time`) quedaron publicadas en 5e; los tres de navegación
+  locutan una frase de éxito cuando fallan y no emiten `error`, defecto de la clase 5a
+  que queda para 5f. La afirmación correcta es «0 bloques de fallo **literal** con
+  claves ocultas».
+
 ### Lo que cuesta
 
 - Dos claves más en el allowlist, y con ellas el número de destino del SMS sale
@@ -128,7 +137,7 @@ es una rama contable, no un valor que a veces es falso.
 | Claves publicadas, `e9925be` → esta rama | **67 → 69** |
 | Claves literales usadas en payloads | **87 → 84** |
 | Claves que el filtro descarta | **49 → 44** |
-| Bloques de fallo en `src/main` con claves ocultas | **0** (26 bloques: 24 literales, 2 condicionales en la guarda) |
+| Bloques de fallo **literal** en `src/main` con claves ocultas | **0** (26 bloques: 24 literales, 2 condicionales en la guarda). Los 4 sitios de `success` calculado no entran en este conteo: ver la enmienda de 5e |
 | Bloque de herramientas (`GroqToolCatalog.kt`) | sin cambio: `git diff` vacío y `GroqToolCatalogBudgetTest` verde |
 | Suite objetivo (6 clases) | 92 pruebas, 0 rojos, 0 errores de compilación, 6 XML |
 | Suite completa (`:app:testDebugUnitTest --rerun`) | **801** pruebas (798 en `3a90863` + 3 nuevas), 0 rojos, 0 errores de compilación, 83 XML |
@@ -168,7 +177,10 @@ byte.
   `condition`, `wind_kmh`), contactos (`name`, `role`, `formatted_phone`),
   recordatorios (`reminders`, `reminder_id`, `count`), ruta (`keep_listening`,
   `navigation_started`). El modelo recibe la frase enlatada y ningún dato para
-  recomponerla: es otra unidad, con criterio publicado.
+  recomponerla: es otra unidad, con criterio publicado. **5e (ADR-0064) publicó
+  `reminders`, `reminder_id`, `navigation_started`, `navigation_cancelled`,
+  `continuous_listening`, `last_address` y `last_seen_time`** porque la narración del
+  hecho pasó por el mismo filtro; `keep_listening` sigue fuera por criterio. Quedan 37.
 - **La medida lee claves literales.** 14 sitios tienen `data` no literal
   (`ContextRecallSkill` usa una variable `payload`, `NavigationSessionSkill`
   `snapshot() + mapOf(…)`, y los dos fallos condicionales). Los dos fallos están en
