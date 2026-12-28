@@ -190,8 +190,7 @@ class ContactsSkill(
             "check_permission" -> {
                 SkillResult(
                     success = true,
-                    spokenFeedback = "Permiso de contactos concedido.",
-                    data = mapOf("has_permission" to true)
+                    spokenFeedback = "Permiso de contactos concedido."
                 )
             }
 

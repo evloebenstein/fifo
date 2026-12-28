@@ -1,7 +1,9 @@
 package com.fifo.voicepipeline.network
 
+import com.fifo.voicepipeline.skills.SkillResult
+
 /**
- * Lo que el modelo recibe del resultado de una herramienta (#46 5d/5e).
+ * Lo que el modelo recibe del resultado de una herramienta (#46 5d/5e/5f).
  *
  * El filtro vivía como una lista inline dentro de `GroqDialogClient`, así que el
  * contrato de qué claves sobreviven solo se podía leer del fuente, no ejecutar. Con
@@ -20,7 +22,15 @@ package com.fifo.voicepipeline.network
  * **ejercer un parámetro que el catálogo ya publica**. No se publica una bandera de
  * control que solo lee el pipeline: `keep_listening` la consumen `VoiceSession` y
  * `VoicePipelineManager` para abrir la ventana de seguimiento, y no es un hecho que
- * valga la pena narrar.
+ * valga la pena narrar. Tampoco un duplicado de algo que ya viaja (`success`) ni un
+ * dato de presentación de la UI (`icon`).
+ *
+ * Siguen fuera, con su razón (#46 5f): `rssi` es un dBm crudo y ninguna parte del árbol
+ * publica qué significa, así que el modelo tendría que inventar si la señal es buena;
+ * `hour`/`minute`/`period` son la misma hora que ya viaja en `time_formatted` y `date`;
+ * `destination_lat`/`destination_lon` no las acepta ningún esquema del catálogo como
+ * parámetro. `id` no está en la lista y sí llega: viaja anidado dentro de `reminders`,
+ * y el filtro decide sobre las claves de primer nivel.
  */
 internal object ToolPayloadFilter {
 
@@ -67,6 +77,28 @@ internal object ToolPayloadFilter {
         // la rama por id era inalcanzable (#46 5e, misma clase que `has_explicit_consent`
         // en 3c). `reminders` lleva los id, títulos y horas de los pendientes.
         "reminder_id", "reminders",
+        // Clima y web (#46 5f): el número, la condición y la fuente son el hecho. Sin
+        // ellos el modelo solo tenía la frase que la skill armó y la repetía.
+        "temperature_celsius", "apparent_celsius", "condition", "wind_kmh",
+        "articles_count", "results_count", "sources", "source",
+        // El contenido que la skill deja en `additionalData` para el modelo (#46 5f):
+        // titulares, extracto y snippets. El campo existía documentado como contexto
+        // para el LLM y no lo leía nadie: el modelo veía solo el primer titular.
+        "news_summary", "article_extract", "web_snippets",
+        // Contactos (#46 5f): quién, qué relación, el número como se dice, cercanía y
+        // memoria contextual; y para listar, cuántos y cuáles.
+        "name", "role", "formatted_phone", "closeness", "memory",
+        "relational_contacts", "count", "sample",
+        // Agenda, perfil y mapa (#46 5f): cuándo es el evento, qué se guardó y desde
+        // dónde sale la ruta. `icon` no entra: es presentación de la UI, no un hecho.
+        "date", "time", "subtitle", "tags", "current_address",
+        // Recordatorios (#46 5f): cuántos quedan y qué acción corrió. El payload de
+        // completar y borrar no lleva `action`, así que el veredicto es el hecho.
+        "completed", "deleted", "routine_linked",
+        // El localizador y el estado de llamada (#46 5f): `room` es dónde está el robot y
+        // `ringing` es el único hecho de la rama «no hay ninguna llamada sonando» —sin él
+        // el modelo recibe `success = true` con `data` vacío y solo la frase enlatada.
+        "room", "ringing",
         // Memoria profunda (recall_past_context)
         "context_status", "query", "synthesized_context", "excerpts",
         "found_entities", "conversations_searched",
@@ -78,4 +110,32 @@ internal object ToolPayloadFilter {
     )
 
     fun compact(data: Map<String, Any?>): Map<String, Any?> = data.filterKeys { it in PUBLISHED_KEYS }
+
+    /**
+     * Los hechos de un resultado, vengan de `data` o de `additionalData` (#46 5f).
+     *
+     * `additionalData` está declarado en `SkillResult` como «datos adicionales de contexto
+     * para que el LLM use en su respuesta» y **no lo leía nadie en todo `src`**: los
+     * titulares completos, el extracto de Wikipedia y los snippets web morían en la skill
+     * y el modelo solo veía el primer titular dentro de la frase enlatada.
+     *
+     * La mezcla vive acá y no en cada camino: dos sumas escritas a mano son la receta para
+     * que un payload llegue distinto según por dónde entró la persona, que es el defecto
+     * que 5e cerró con el filtro.
+     */
+    fun facts(result: SkillResult): Map<String, Any?> = compact(result.data + result.additionalData)
+
+    /**
+     * El sobre que recibe el modelo por una herramienta (#46 5f).
+     *
+     * La frase de la skill viaja como `fallback_phrase`, no como `spoken_feedback`: es
+     * el respaldo para cuando el modelo no responde, no la respuesta. Con el nombre
+     * anterior y sin instrucción, el modelo recibía una oración lista y ningún hecho,
+     * y lo más barato era repetirla.
+     */
+    fun toolPayload(result: SkillResult): Map<String, Any?> = mapOf(
+        "success" to result.success,
+        "fallback_phrase" to result.spokenFeedback,
+        "data" to facts(result)
+    )
 }

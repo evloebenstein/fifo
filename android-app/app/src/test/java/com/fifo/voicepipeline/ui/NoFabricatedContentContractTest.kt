@@ -363,9 +363,9 @@ class NoFabricatedContentContractTest {
         )
         assertTrue(
             "el embudo dejó de usar el dueño del filtro: una segunda lista inline se desalinea " +
-                "de este contrato sin que nada se ponga rojo (#46 5d).",
+                "de este contrato sin que nada se ponga rojo (#46 5d/5f).",
             codeWithoutComments("network/GroqDialogClient.kt")
-                .contains("ToolPayloadFilter.compact(result.data)"),
+                .contains("ToolPayloadFilter.toolPayload(result)"),
         )
     }
 
@@ -426,13 +426,18 @@ class NoFabricatedContentContractTest {
     }
 
     /**
-     * Los tres caminos que le muestran un resultado al modelo usan el mismo filtro (#46 5e).
+     * Los tres caminos que le muestran un resultado al modelo usan el mismo dueño (#46 5e/5f).
      *
      * Medido sobre `91aa709`: la primera ronda de herramientas filtraba, la segunda
      * (encadenada) mandaba `res.data` crudo y `factPromptFor` tenía su propia lista de
      * exclusión. El mismo payload llegaba distinto según el camino, así que lo que el modelo
      * veía dependía de por dónde entraba la persona. La guarda de cableado de 5d no lo veía:
      * busca `compact(result.data)` y la segunda ronda usa `res`.
+     *
+     * 5f subió un nivel: el sobre completo (`success`, la frase como respaldo y los hechos
+     * de `data` **más** `additionalData`) lo arma `toolPayload`, y la mezcla la hace `facts`.
+     * Por eso la guarda pide el sobre en las dos rondas y la mezcla en la costura, y prohíbe
+     * que la suma vuelva a escribirse a mano en cualquiera de los dos archivos.
      *
      * La prohibición de serializar crudo es la parte que muerde ante un camino nuevo en el
      * embudo: un cuarto sitio ahí que mande `data` sin filtrar pone esto rojo aunque nadie
@@ -443,13 +448,13 @@ class NoFabricatedContentContractTest {
         val funnel = codeWithoutComments("network/GroqDialogClient.kt")
         val seam = codeWithoutComments("pipeline/session/SpeechCognitionSeam.kt")
         val missing = mutableListOf<String>()
-        if (!funnel.contains("ToolPayloadFilter.compact(result.data)")) {
+        if (!funnel.contains("ToolPayloadFilter.toolPayload(result)")) {
             missing += "GroqDialogClient: primera ronda de herramientas"
         }
-        if (!funnel.contains("ToolPayloadFilter.compact(res.data)")) {
+        if (!funnel.contains("ToolPayloadFilter.toolPayload(res)")) {
             missing += "GroqDialogClient: segunda ronda (encadenada)"
         }
-        if (!seam.contains("ToolPayloadFilter.compact(result.data)")) {
+        if (!seam.contains("ToolPayloadFilter.facts(result)")) {
             missing += "SpeechCognitionSeam: narración del hecho del fast-path"
         }
         assertEquals(
@@ -470,6 +475,151 @@ class NoFabricatedContentContractTest {
             "la narración del hecho volvió a leer `result.data` sin filtrar: este camino usa el " +
                 "mismo dueño que el de herramientas (#46 5e).",
             !seam.contains("result.data.entries"),
+        )
+        val merge = "result.data + result.additionalData"
+        assertTrue(
+            "la mezcla de `data` y `additionalData` se escribió a mano fuera del dueño: el " +
+                "embudo o la costura vuelven a decidir por su cuenta qué contexto ve el modelo. " +
+                "La suma vive en `ToolPayloadFilter.facts` (#46 5f).",
+            !funnel.contains(merge) && !seam.contains(merge),
+        )
+    }
+
+    /**
+     * El modelo tiene que saber que la frase de la habilidad es un respaldo (#46 5f).
+     *
+     * Medido sobre `1c8e72d`: las 36 plantillas de éxito ya eran solo fallback en el camino
+     * de herramientas —`lastSpokenFallback` se locuta únicamente si el follow-up no devuelve
+     * texto—, pero el sobre le entregaba al modelo una oración lista bajo el nombre
+     * `spoken_feedback` y **ningún prompt la mencionaba**. Con los hechos además fuera del
+     * filtro, lo más barato para el modelo era repetirla: el defecto no era la frase, era
+     * pedirle implícitamente que la dijera.
+     *
+     * La guarda pide las dos mitades: el nombre del campo y la instrucción. Sin la
+     * instrucción, renombrar el campo no cambia nada.
+     */
+    @Test
+    fun `el prompt le dice al modelo que la frase de la habilidad es respaldo`() {
+        val client = codeWithoutComments("network/GroqDialogClient.kt")
+        assertTrue(
+            "el prompt dejó de nombrar `fallback_phrase`: el modelo recibe una oración armada " +
+                "sin saber qué es y la repite (#46 5f).",
+            client.contains("fallback_phrase"),
+        )
+        val instruccion = client.lines().filter { it.contains("fallback_phrase") && it.contains("NO es tu respuesta") }
+        assertTrue(
+            "el prompt nombra el respaldo pero no encarga no repetirlo: sin la instrucción el " +
+                "modelo sigue locutando la plantilla de la habilidad (#46 5f).",
+            instruccion.isNotEmpty(),
+        )
+        assertTrue(
+            "el prompt volvió a dictar la oración del respaldo: encarga redactar con los hechos, " +
+                "no repetir la frase.",
+            instruccion.all { it.contains("no la repitas") },
+        )
+        assertFalse(
+            "volvió `spoken_feedback` al embudo: ese nombre le presenta al modelo la frase de la " +
+                "habilidad como si fuera la respuesta (#46 5f).",
+            client.contains("spoken_feedback"),
+        )
+    }
+
+    /**
+     * Lo que una habilidad promete al LLM tiene que llegarle (#46 5f).
+     *
+     * `SkillResult.additionalData` está declarado como «datos adicionales de contexto para que
+     * el LLM use en su respuesta» y no tenía **ningún lector en todo `src`**: los titulares
+     * completos, el extracto de Wikipedia y los snippets web morían en la habilidad. Una
+     * promesa que nadie cumple es peor que no prometerla, porque el que escribe la habilidad
+     * cree que ese contexto ya viaja.
+     *
+     * La guarda lee las claves de cada `additionalData = mapOf(...)` de `src/main` y exige que
+     * el filtro las publique. No ejecuta la habilidad: prueba que la clave prometida no se
+     * descarta en el camino.
+     */
+    @Test
+    fun `toda clave que una habilidad promete al LLM esta publicada`() {
+        val root = sourceRoot()
+            ?: throw IllegalStateException(
+                "No se localizó el fuente de la app; fije -Dfifo.source.root o FIFO_SOURCE_ROOT.",
+            )
+        val published = publishedToolKeys()
+        val promesas = mutableListOf<Pair<String, String>>()
+        for (file in root.walkTopDown().filter { it.isFile && it.extension == "kt" }) {
+            val relative = file.relativeTo(root).path.replace('\\', '/')
+            val code = codeWithoutComments(relative)
+            for (block in balancedCalls(code, "additionalData = mapOf(")) {
+                for (key in Regex("\"([a-zA-Z_]+)\"\\s+to\\s").findAll(block).map { it.groupValues[1] }) {
+                    promesas += relative to key
+                }
+            }
+        }
+        assertTrue(
+            "el barrido no encontró ningún `additionalData`: o se borró el contrato de contexto " +
+                "o esta guarda dejó de leerlo. Las tres familias de `WebSearchSkill` lo usan.",
+            promesas.isNotEmpty(),
+        )
+        val ocultas = promesas.filter { (_, key) -> key !in published }
+        assertEquals(
+            "una habilidad promete contexto al LLM que el filtro descarta: $ocultas. Sumá la clave " +
+                "a `ToolPayloadFilter.PUBLISHED_KEYS` o dejá de prometerla; si no, quien escribe la " +
+                "habilidad cree que ese dato ya viaja y el modelo recibe solo la frase (#46 5f).",
+            emptyList<Pair<String, String>>(),
+            ocultas,
+        )
+    }
+
+    /**
+     * Un éxito también tiene que ser narrable (#46 5f).
+     *
+     * Es el espejo de la guarda de fallos: si un `success = true` manda claves que el filtro
+     * descarta, el modelo recibe el bool y la frase enlatada, y lo más barato es repetirla.
+     * El barrido es de todo `src/main` y solo mira las claves de **primer nivel** de `data`:
+     * `id` viaja anidado dentro de `reminders` y sí llega, porque el filtro decide sobre el
+     * primer nivel.
+     *
+     * Las exclusiones están declaradas con su razón, no toleradas en silencio. Lo que esta
+     * guarda no ve: los `success` calculados (cuatro sitios) y los `data` no literales
+     * (`snapshot()`, `payload`), que no se pueden leer del fuente.
+     */
+    @Test
+    fun `todo exito publica sus hechos o declara la exclusion`() {
+        val root = sourceRoot()
+            ?: throw IllegalStateException(
+                "No se localizó el fuente de la app; fije -Dfifo.source.root o FIFO_SOURCE_ROOT.",
+            )
+        val published = publishedToolKeys()
+        val offenders = mutableListOf<String>()
+        var sitios = 0
+        for (file in root.walkTopDown().filter { it.isFile && it.extension == "kt" }) {
+            val relative = file.relativeTo(root).path.replace('\\', '/')
+            val code = codeWithoutComments(relative)
+            for ((index, block) in balancedCalls(code, "SkillResult(").withIndex()) {
+                if (!block.contains("success = true")) continue
+                sitios++
+                val hidden = topLevelDataKeys(block) - published - SUCCESS_KEY_EXCLUSIONS.keys
+                if (hidden.isNotEmpty()) {
+                    offenders += "$relative#${index + 1}: $hidden"
+                }
+            }
+        }
+        assertTrue("el barrido no encontró ningún éxito literal en ${root.path}", sitios > 0)
+        assertEquals(
+            "un éxito manda hechos que el filtro descarta: $offenders. El modelo recibe " +
+                "`success = true` con `data` vacío y la frase de la habilidad, así que la repite en " +
+                "vez de contar el hecho (#46 5f). Publicá la clave o declará la exclusión con su " +
+                "razón en `SUCCESS_KEY_EXCLUSIONS`.",
+            emptyList<String>(),
+            offenders,
+        )
+        assertFalse(
+            "`keep_listening` se publicó: la lee el pipeline para abrir la ventana de seguimiento, " +
+                "no es un hecho que valga la pena narrar (ADR-0064).",
+            "keep_listening" in published,
+        )
+        assertFalse(
+            "`icon` se publicó: es presentación de la UI, no un hecho (#46 5f).",
+            "icon" in published,
         )
     }
 
@@ -755,6 +905,42 @@ class NoFabricatedContentContractTest {
                 .find(call)?.groupValues?.get(2) ?: "-"
             "$mano:$perilla"
         }
+    }
+
+    /**
+     * Las claves de **primer nivel** del `data = mapOf(...)` de un bloque `SkillResult`.
+     *
+     * El nivel importa: `ReminderSkill` manda `reminders` como lista de mapas con `id`,
+     * `title` y `time`, y el filtro decide sobre el primer nivel, así que ese `id` sí llega
+     * al modelo. Un regex plano sobre el bloque lo denunciaría como oculto y empujaría a
+     * publicar una clave que ya viaja.
+     *
+     * Un `data` que no sea un `mapOf` literal (`snapshot()`, una variable) devuelve vacío:
+     * no se puede leer del fuente y queda declarado como límite de la guarda.
+     */
+    private fun topLevelDataKeys(block: String): Set<String> {
+        val anchor = block.indexOf("data = mapOf(")
+        if (anchor < 0) return emptySet()
+        val open = block.indexOf('(', anchor)
+        var depth = 0
+        var end = open
+        while (end < block.length) {
+            when (block[end]) {
+                '(' -> depth++
+                ')' -> depth--
+            }
+            end++
+            if (depth == 0) break
+        }
+        val region = block.substring(open, end)
+        val keys = mutableSetOf<String>()
+        for (match in Regex("\"([a-zA-Z_]+)\"\\s+to\\s").findAll(region)) {
+            val prefix = region.substring(0, match.range.first)
+            if (prefix.count { it == '(' } - prefix.count { it == ')' } == 1) {
+                keys += match.groupValues[1]
+            }
+        }
+        return keys
     }
 
     /**
@@ -1492,6 +1678,24 @@ class NoFabricatedContentContractTest {
             "skills/ReminderSkill.kt" to 3,
             "skills/WebSearchSkill.kt" to 2,
             "skills/SendSmsSkill.kt" to 2,
+        )
+
+        /**
+         * Las claves de un éxito que el filtro no publica, con su razón medida (#46 5f).
+         *
+         * No es una familia tolerada: cada entrada dice por qué el modelo no puede usar ese
+         * dato. Una clave nueva que el filtro descarta es un hueco, no una entrada más de
+         * esta tabla. `id` no aparece: viaja anidado dentro de `reminders` y sí llega.
+         */
+        val SUCCESS_KEY_EXCLUSIONS = mapOf(
+            "keep_listening" to "bandera de control: la leen VoiceSession y VoicePipelineManager",
+            "icon" to "presentación de la UI, no un hecho",
+            "rssi" to "dBm crudo: nada en el árbol publica qué significa, el modelo lo inventaría",
+            "hour" to "la misma hora que ya viaja en time_formatted y date",
+            "minute" to "la misma hora que ya viaja en time_formatted y date",
+            "period" to "la misma hora que ya viaja en time_formatted y date",
+            "destination_lat" to "ningún esquema del catálogo acepta una coordenada",
+            "destination_lon" to "ningún esquema del catálogo acepta una coordenada",
         )
     }
 }

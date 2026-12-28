@@ -204,6 +204,48 @@ class ReminderSkillTest {
         assertTrue(memory.reminders.value.first { it.id == pastilla.id }.isCompleted)
     }
 
+    /**
+     * El veredicto de la acción llega al modelo por el sobre real (#46 5f).
+     *
+     * `completed` y `deleted` estaban fuera del filtro: el modelo recibía `success = true`,
+     * un id que no puede nombrar y la frase enlatada, así que lo más barato era repetirla.
+     * Borrar tampoco mandaba el título, así que ni con la frase delante podía decir qué borró.
+     */
+    @Test
+    fun `el veredicto de completar y borrar llega al modelo con su titulo`() = runTest {
+        val pastilla = memory.addReminder(USER_ID, "Pastilla de la presión", "08:00")
+        val caminata = memory.addReminder(USER_ID, "Caminata", "10:00")
+
+        val completado = ToolPayloadFilter.toolPayload(
+            skill.execute(mapOf("action" to "complete", "reminder_id" to pastilla.id))
+        )
+        @Suppress("UNCHECKED_CAST")
+        val hechosCompletar = completado["data"] as Map<String, Any?>
+        assertEquals(
+            "el modelo no puede decir que quedó hecho: el veredicto no llegó: $hechosCompletar",
+            true,
+            hechosCompletar["completed"],
+        )
+        assertEquals("Pastilla de la presión", hechosCompletar["title"])
+
+        val borrado = ToolPayloadFilter.toolPayload(
+            skill.execute(mapOf("action" to "delete", "reminder_id" to caminata.id))
+        )
+        @Suppress("UNCHECKED_CAST")
+        val hechosBorrar = borrado["data"] as Map<String, Any?>
+        assertEquals("el veredicto de borrar no llegó: $hechosBorrar", true, hechosBorrar["deleted"])
+        assertEquals(
+            "sin el título el modelo sabe que borró algo pero no puede decir qué",
+            "Caminata",
+            hechosBorrar["title"],
+        )
+        assertEquals(
+            "la frase de la habilidad tiene que viajar como respaldo, no como respuesta",
+            "Recordatorio eliminado: Caminata.",
+            borrado["fallback_phrase"],
+        )
+    }
+
     private object NoopRelationalRemote : RelationalRemotePort {
         override suspend fun postContact(userId: String, contact: RelationalContact) = Unit
         override suspend fun syncContacts(userId: String, contacts: List<RelationalContact>) = Unit

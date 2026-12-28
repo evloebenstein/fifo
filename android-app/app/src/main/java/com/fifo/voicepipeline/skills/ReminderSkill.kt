@@ -103,7 +103,9 @@ class ReminderSkill(
                 return SkillResult(
                     success = true,
                     spokenFeedback = "Recordatorio eliminado: ${target.title}.",
-                    data = mapOf("reminder_id" to target.id, "deleted" to true)
+                    // El título viaja también en el payload (#46 5f): con solo el id el modelo
+                    // sabe que borró algo pero no puede decir qué.
+                    data = mapOf("reminder_id" to target.id, "title" to target.title, "deleted" to true)
                 )
             }
 

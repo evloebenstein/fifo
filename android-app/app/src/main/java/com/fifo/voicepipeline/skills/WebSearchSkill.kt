@@ -173,8 +173,7 @@ class WebSearchSkill(
                         "apparent_celsius" to apparentInt,
                         "condition" to conditionText,
                         "wind_kmh" to wind.toInt()
-                    ),
-                    additionalData = mapOf("weather_summary" to feedback)
+                    )
                 )
             }
         } catch (e: Exception) {

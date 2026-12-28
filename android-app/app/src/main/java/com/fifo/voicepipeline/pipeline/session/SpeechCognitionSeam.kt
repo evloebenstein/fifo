@@ -36,7 +36,7 @@ internal fun dialogPromptFor(query: String): String =
  * [DialogTurn.Unavailable].
  *
  * El hecho se filtra con el mismo dueño que el camino de herramientas (`ToolPayloadFilter`,
- * #46 5e). Antes esta función tenía su propia lista de exclusión, así que lo que el modelo
+ * #46 5e/5f). Antes esta función tenía su propia lista de exclusión, así que lo que el modelo
  * veía dependía de por dónde entraba el turno. Las banderas de control que solo lee el
  * pipeline (`keep_listening`) no están publicadas, y por eso no se narran.
  */
@@ -50,7 +50,7 @@ internal fun factPromptFor(query: String, result: SkillResult): String = buildSt
         append("ejecutar ni digas que quedó hecha. Comunica en una sola frase breve lo que el hecho ")
         append("indica, sin inventar un motivo que no esté ahí.")
     }
-    val facts = ToolPayloadFilter.compact(result.data).entries
+    val facts = ToolPayloadFilter.facts(result).entries
         .joinToString(", ") { (key, value) -> "$key=$value" }
     if (facts.isNotBlank()) {
         append(if (result.success) "\nHecho ejecutado: " else "\nLo que la app registró: ")

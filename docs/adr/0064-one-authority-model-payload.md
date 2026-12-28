@@ -146,7 +146,11 @@ de control también muerde, y que no se puede arreglar un hueco publicando todo.
 - **Las 37 claves que siguen fuera son de éxitos.** Fuera del fast-path quedan **40
   sitios de éxito** (18 con frase literal, 18 con frase calculada, 4 vacíos) y **21 con
   claves ocultas**: las 36 plantillas siguen locutándose tal cual. Esta unidad no tocó
-  **ninguna frase**.
+  **ninguna frase**. *Enmienda (ADR-0065, #46 5f): «siguen locutándose tal cual» es falso
+  en el camino de herramientas. `GroqDialogClient` guarda la frase en `lastSpokenFallback`
+  y solo la locuta si el follow-up del modelo no devolvió texto; toda locución literal es
+  del camino mecánico. El defecto era que el sobre la llamaba `spoken_feedback` sin que
+  ningún prompt la mencionara, con los hechos fuera del filtro.*
 - **La guarda lee dos archivos.** La prohibición de `data` crudo cubre el embudo y la
   costura; un cuarto camino en un archivo nuevo no se pone rojo solo. Lo que sí queda
   fijo es que los tres conocidos no pueden volver a divergir.

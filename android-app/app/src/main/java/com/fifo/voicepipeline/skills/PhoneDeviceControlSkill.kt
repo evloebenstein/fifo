@@ -94,7 +94,7 @@ class PhoneDeviceControlSkill(
             SkillResult(
                 success = true,
                 spokenFeedback = spoken,
-                data = mapOf("feature" to "flashlight", "state" to if (turnOn) "on" else "off", "flashlight" to turnOn)
+                data = mapOf("feature" to "flashlight", "state" to if (turnOn) "on" else "off")
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error controlando linterna: ${e.message}")
