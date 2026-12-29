@@ -624,6 +624,65 @@ class NoFabricatedContentContractTest {
     }
 
     /**
+     * La pantalla abierta es un hecho, no el parámetro que la pidió (#46 5g).
+     *
+     * Los tres sitios de `NavigationDirectionsSkill` que abren el mapa escribían
+     * `"screen_opened" to true` a mano al lado de un `success` calculado del puerto, y
+     * `MapsSkill` publicaba `openScreen` —el argumento— como si fuera el resultado del
+     * intent. Con la app sin abrir, el modelo recibía un hecho falso y la frase de
+     * respaldo anunciaba una ruta abierta que no existía.
+     *
+     * El barrido de fallos literales no lo veía porque el `success` es calculado, y el
+     * trinquete de oraciones tampoco porque la frase vive en una variable. Por eso esta
+     * guarda es estática sobre el cableado y el comportamiento se prueba en
+     * `GeoIntentSeamTest` con el fallo inyectado en el puerto.
+     *
+     * El vocabulario del fallo tiene un solo dueño: `mapLaunchFacts`. Dos skills
+     * escribiendo su propio `error` para el mismo hecho es el defecto que 5e cerró con
+     * el filtro de claves, un nivel más abajo.
+     */
+    @Test
+    fun `la pantalla abierta es un hecho y no el parametro que la pidio`() {
+        val nav = codeWithoutComments("skills/NavigationDirectionsSkill.kt")
+        val maps = codeWithoutComments("skills/MapsSkill.kt")
+        assertFalse(
+            "NavigationDirectionsSkill volvió a escribir `screen_opened = true` a mano: con el " +
+                "mapa sin abrir el modelo recibe un hecho falso (#46 5g).",
+            nav.contains("\"screen_opened\" to true"),
+        )
+        assertFalse(
+            "MapsSkill volvió a publicar `open_screen_map` como resultado del intent: lo que se " +
+                "pidió no es lo que pasó (#46 5g).",
+            maps.contains("\"screen_opened\" to openScreen"),
+        )
+        assertEquals(
+            "los tres sitios que abren el mapa tienen que pedirle el hecho al dueño",
+            3,
+            Regex("mapLaunchFacts\\(").findAll(nav).count(),
+        )
+        assertEquals(
+            "MapsSkill dejó de pedirle el hecho al dueño",
+            1,
+            Regex("mapLaunchFacts\\(").findAll(maps).count(),
+        )
+        assertTrue(
+            "el dueño del hecho no declara la razón del fallo",
+            codeWithoutComments("skills/MapLaunchFacts.kt")
+                .contains("\"error\" to \"map_app_unavailable\""),
+        )
+        assertFalse(
+            "NavigationDirectionsSkill escribió su propio vocabulario de fallo: el dueño es " +
+                "`mapLaunchFacts` (#46 5g).",
+            nav.contains("map_app_unavailable"),
+        )
+        assertFalse(
+            "MapsSkill escribió su propio vocabulario de fallo: el dueño es `mapLaunchFacts` " +
+                "(#46 5g).",
+            maps.contains("map_app_unavailable"),
+        )
+    }
+
+    /**
      * Ningún fallo de `src/main` devuelve una oración armada (#46 5c).
      *
      * El trinquete se midió tres veces: 19 fallos con oración en 5 archivos antes de 5b, 7 en 4
@@ -631,7 +690,9 @@ class NoFabricatedContentContractTest {
      * no solo de `skills/`: una frase escrita en un `catch` de la red o del pipeline cuenta igual.
      *
      * Lo que esta guarda no ve: una oración construida en una variable. Para eso están las
-     * pruebas de comportamiento de cada habilidad y la guarda de claves publicables.
+     * pruebas de comportamiento de cada habilidad y la guarda de claves publicables. Los
+     * cuatro sitios que calculan el éxito tienen las suyas desde 5g (`GeoIntentSeamTest`
+     * inyecta el fallo del mapa y del intent).
      */
     @Test
     fun `el trinquete de fallos con oracion no crece`() {

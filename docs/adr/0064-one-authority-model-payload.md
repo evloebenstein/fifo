@@ -143,6 +143,9 @@ de control también muerde, y que no se puede arreglar un hueco publicando todo.
   claves ocultas» contaba **solo fallos literales**; queda corregida ahí.
 - **Los tres sitios de navegación hablan de éxito cuando fallan** y no emiten `error`:
   defecto de la clase 5a, no de esta unidad. Van en 5f con el resto de las frases.
+  *Enmienda (ADR-0066, #46 5g): no fue 5f sino 5g. 5f cambió lo que el modelo ve; la frase
+  condicional y el `error` del fallo del mapa los cerró 5g, junto con el hermano medido
+  `MapsSkill`, que publicaba el parámetro `open_screen_map` como resultado.*
 - **Las 37 claves que siguen fuera son de éxitos.** Fuera del fast-path quedan **40
   sitios de éxito** (18 con frase literal, 18 con frase calculada, 4 vacíos) y **21 con
   claves ocultas**: las 36 plantillas siguen locutándose tal cual. Esta unidad no tocó

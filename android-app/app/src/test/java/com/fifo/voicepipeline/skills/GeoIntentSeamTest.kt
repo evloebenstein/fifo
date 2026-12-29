@@ -5,6 +5,7 @@ import com.fifo.voicepipeline.location.FifoNavigationManager
 import com.fifo.voicepipeline.location.InMemoryLocationAdapter
 import com.fifo.voicepipeline.location.NearbyPlaceMatch
 import com.fifo.voicepipeline.location.SpokenRouteGuidance
+import com.fifo.voicepipeline.network.ToolPayloadFilter
 import com.fifo.voicepipeline.ui.model.CurrentLocationInfo
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -280,5 +281,157 @@ class GeoIntentSeamTest {
         assertEquals(expectedRoute.walkingMinutes, result.data["walking_minutes"])
         assertEquals(expectedRoute.destinationLat, navManager.activeRoute?.latitude)
         assertEquals(expectedRoute.destinationLon, navManager.activeRoute?.longitude)
+    }
+
+    // ── El mapa que no abrió no se anuncia (#46 5g) ───────────────────────
+
+    private fun routeGuidanceFixture() = SpokenRouteGuidance(
+        destination = "Consultorio Dra. Rojas",
+        distanceMeters = 1850,
+        walkingMinutes = 25,
+        drivingMinutes = 5,
+        cardinalDirection = "hacia el nororiente",
+        relativeDirection = "gire levemente a la derecha",
+        spokenGuidance = "El consultorio queda a 1.9 kilómetros.",
+        destinationLat = -33.4050,
+        destinationLon = -70.5800
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun modelFacts(result: SkillResult): Map<String, Any?> =
+        ToolPayloadFilter.toolPayload(result)["data"] as Map<String, Any?>
+
+    @Test
+    fun `NavigationDirectionsSkill no anuncia una ruta abierta cuando el mapa no abrio`() = runTest {
+        locationAdapter.spokenRouteGuidanceResult = routeGuidanceFixture()
+        locationAdapter.externalNavigationResult = Pair(false, "Error al abrir la aplicación de mapas")
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(
+            mapOf("destination" to "Consultorio Dra. Rojas", "open_screen_map" to true)
+        )
+        val facts = modelFacts(result)
+
+        assertFalse("el mapa no abrió: el éxito no puede ser true", result.success)
+        assertEquals(
+            "la frase de respaldo anunciaba una ruta abierta que no existe",
+            "",
+            ToolPayloadFilter.toolPayload(result)["fallback_phrase"]
+        )
+        assertEquals(false, facts["screen_opened"])
+        assertEquals("map_app_unavailable", facts["error"])
+        assertTrue(
+            "el fallo no tiene razón que narrar",
+            (facts["detail"] as String).isNotBlank()
+        )
+        assertFalse(
+            "el puerto devuelve una oración cuando falla, no un nombre de app: $facts",
+            "app_used" in facts
+        )
+        assertEquals(
+            "la guía sigue siendo cierta y el modelo la necesita para responder",
+            1850,
+            facts["distance_meters"]
+        )
+    }
+
+    @Test
+    fun `NavigationDirectionsSkill no anuncia la pantalla al confirmar un destino pendiente`() = runTest {
+        navManager.setPendingDestination(oxxoNearby)
+        locationAdapter.externalNavigationResult = Pair(false, "Error al abrir la aplicación de mapas")
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(mapOf("destination" to "sí", "open_screen_map" to true))
+        val facts = modelFacts(result)
+
+        assertFalse(result.success)
+        assertEquals("", ToolPayloadFilter.toolPayload(result)["fallback_phrase"])
+        assertEquals(false, facts["screen_opened"])
+        assertEquals("map_app_unavailable", facts["error"])
+        assertFalse("app_used" in facts)
+    }
+
+    @Test
+    fun `NavigationDirectionsSkill no anuncia la pantalla al buscar un local`() = runTest {
+        locationAdapter.externalNavigationResult = Pair(false, "Error al abrir la aplicación de mapas")
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(mapOf("destination" to "oxxo", "open_screen_map" to true))
+        val facts = modelFacts(result)
+
+        assertFalse(result.success)
+        assertEquals("", ToolPayloadFilter.toolPayload(result)["fallback_phrase"])
+        assertEquals(false, facts["screen_opened"])
+        assertEquals("map_app_unavailable", facts["error"])
+        assertFalse("app_used" in facts)
+        assertEquals("Manquehue Norte 1234, Vitacura", facts["destination"])
+    }
+
+    @Test
+    fun `NavigationDirectionsSkill publica la app y la pantalla cuando el mapa si abrio`() = runTest {
+        locationAdapter.spokenRouteGuidanceResult = routeGuidanceFixture()
+        locationAdapter.externalNavigationResult = Pair(true, "Google Maps")
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(
+            mapOf("destination" to "Consultorio Dra. Rojas", "open_screen_map" to true)
+        )
+        val facts = modelFacts(result)
+
+        assertTrue(result.success)
+        assertEquals(true, facts["screen_opened"])
+        assertEquals("Google Maps", facts["app_used"])
+        assertFalse("un éxito no lleva razón de fallo", "error" in facts)
+    }
+
+    @Test
+    fun `MapsSkill publica lo que paso con la pantalla y no lo que se pidio`() = runTest {
+        val skill = MapsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager,
+            intentLauncher = { throw IllegalStateException("sin app de mapas") }
+        )
+
+        val result = skill.execute(mapOf("place_type" to "oxxo", "open_screen_map" to true))
+        val facts = modelFacts(result)
+
+        assertEquals(
+            "screen_opened publicaba el parámetro open_screen_map, no el resultado del intent",
+            false,
+            facts["screen_opened"]
+        )
+        assertEquals("map_app_unavailable", facts["error"])
+        assertTrue("la búsqueda sí encontró el local", result.success)
+    }
+
+    @Test
+    fun `MapsSkill no anuncia una busqueda abierta cuando no hay resultados ni mapa`() = runTest {
+        locationAdapter.nearbyPlacesResult = emptyList()
+        val skill = MapsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager,
+            intentLauncher = { throw IllegalStateException("sin app de mapas") }
+        )
+
+        val result = skill.execute(mapOf("place_type" to "oxxo", "open_screen_map" to true))
+
+        assertEquals(
+            "la frase decía «abierta en el mapa» con el mapa sin abrir",
+            "",
+            ToolPayloadFilter.toolPayload(result)["fallback_phrase"]
+        )
+        assertEquals(false, modelFacts(result)["screen_opened"])
     }
 }
