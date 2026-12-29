@@ -160,7 +160,10 @@ un hueco no se arregla publicando todo.
 - **El censo de éxitos lee `success = true` literal.** Los cuatro sitios que calculan el
   éxito (`FindFifoDeviceSkill:87`, `NavigationDirectionsSkill:138`, `:207`, `:302`) no
   entran. Los tres de navegación locutan una frase de éxito cuando fallan y no emiten
-  `error`: defecto de la clase 5a, sigue abierto y va en 5g.
+  `error`: defecto de la clase 5a, sigue abierto y va en 5g. *Enmienda (ADR-0066, #46 5g):
+  cerrado. Los tres emiten `error = map_app_unavailable` con `detail`, `screen_opened`
+  pasa a ser el resultado del intent y la frase de respaldo queda vacía en el fallo. El
+  cuarto sitio calculado, `FindFifoDeviceSkill:87`, ya era honesto.*
 - **Doce sitios de éxito no tienen `data` literal.** Seis de `NavigationSessionSkill`
   componen con `snapshot()`, cuyas ocho claves están publicadas (auditado a mano);
   `ContextRecallSkill:109` pasa una variable; cuatro de `ProfileDatabaseSkill` y el

@@ -136,15 +136,13 @@ class NavigationDirectionsSkill(
                 val spoken = "¡Vamos hacia $desc en $street! Para comenzar: ${turnInfo.instruction} y avance $distText hacia el $cardinal. Te abrí la ruta en la pantalla."
                 return SkillResult(
                     success = navSuccess,
-                    spokenFeedback = spoken,
+                    spokenFeedback = if (navSuccess) spoken else "",
                     data = mapOf(
                         "destination" to active.fullAddress,
                         "latitude" to active.latitude,
                         "longitude" to active.longitude,
-                        "distance_meters" to distMeters,
-                        "app_used" to appUsed,
-                        "screen_opened" to true
-                    )
+                        "distance_meters" to distMeters
+                    ) + mapLaunchFacts(navSuccess, active.fullAddress, appUsed)
                 )
             } else {
                 val spoken = "¡Vamos hacia $desc en $street! Para orientarte: ${turnInfo.instruction} y avanza $distText hacia el $cardinal. Yo te voy acompañando paso a paso en el camino, avísame mientras caminas."
@@ -205,17 +203,15 @@ class NavigationDirectionsSkill(
                     )
                     return SkillResult(
                         success = navSuccess,
-                        spokenFeedback = spoken,
+                        spokenFeedback = if (navSuccess) spoken else "",
                         data = mapOf(
                             "destination" to closest.fullAddressText,
                             "latitude" to closest.latitude,
                             "longitude" to closest.longitude,
                             "distance_meters" to closest.distanceMeters,
                             "walking_minutes" to closest.walkingMinutes,
-                            "driving_minutes" to closest.drivingMinutes,
-                            "app_used" to appUsed,
-                            "screen_opened" to true
-                        )
+                            "driving_minutes" to closest.drivingMinutes
+                        ) + mapLaunchFacts(navSuccess, closest.fullAddressText, appUsed)
                     )
                 } else {
                     val isRealTime = args["real_time"] == true || destInput.contains("tiempo real", ignoreCase = true)
@@ -300,17 +296,15 @@ class NavigationDirectionsSkill(
             val (success, appUsed) = locationAdapter.startExternalNavigation(resolvedDestination, appChoice)
             return SkillResult(
                 success = success,
-                spokenFeedback = "Ruta abierta hacia $resolvedDestination.",
+                spokenFeedback = if (success) "Ruta abierta hacia $resolvedDestination." else "",
                 data = mapOf(
                     "destination" to resolvedDestination,
                     "distance_meters" to routeGuidance.distanceMeters,
                     "walking_minutes" to routeGuidance.walkingMinutes,
                     "purpose_type" to (contextIntent?.purposeType ?: "general"),
                     "contextual_notes" to (contextIntent?.contextualNotes ?: emptyList()),
-                    "contextual_recommendations" to (contextIntent?.proactiveRecommendations ?: emptyList()),
-                    "app_used" to appUsed,
-                    "screen_opened" to true
-                )
+                    "contextual_recommendations" to (contextIntent?.proactiveRecommendations ?: emptyList())
+                ) + mapLaunchFacts(success, resolvedDestination, appUsed)
             )
         }
 

@@ -118,11 +118,21 @@ class MapsSkill(
                 fullQueryText.contains("opciones") ||
                 fullQueryText.contains("alternativas")
 
+        // Open Google Maps ONLY if user explicitly requested the screen
+        val screenOpened = if (openScreen) {
+            launchMapIntent(closest?.latitude, closest?.longitude, currentLoc.latitude, currentLoc.longitude, displayName, currentLoc.isGpsActive)
+        } else {
+            Log.i(TAG, "Guía 100% verbal solicitada (openScreen=false). No se abre la pantalla de Maps.")
+            false
+        }
+
         val spokenFeedback = if (openScreen) {
             if (closest != null) {
                 "${closest.name} en ${closest.road.ifBlank { closest.fullAddressText }}."
-            } else {
+            } else if (screenOpened) {
                 "Búsqueda de $displayName abierta en el mapa."
+            } else {
+                ""
             }
         } else {
             if (isPlural && matches.size >= 2) {
@@ -133,13 +143,6 @@ class MapsSkill(
             } else {
                 "No se encontraron locales de $displayName cercanos."
             }
-        }
-
-        // Open Google Maps ONLY if user explicitly requested the screen
-        if (openScreen) {
-            launchMapIntent(closest?.latitude, closest?.longitude, currentLoc.latitude, currentLoc.longitude, displayName, currentLoc.isGpsActive)
-        } else {
-            Log.i(TAG, "Guía 100% verbal solicitada (openScreen=false). No se abre la pantalla de Maps.")
         }
 
         val topPlacesData = matches.take(3).map {
@@ -154,6 +157,10 @@ class MapsSkill(
             )
         }
 
+        val screenFacts =
+            if (openScreen) mapLaunchFacts(screenOpened, displayName)
+            else mapOf("screen_opened" to false)
+
         return SkillResult(
             success = true,
             spokenFeedback = spokenFeedback,
@@ -167,10 +174,9 @@ class MapsSkill(
                 "distance_meters" to (closest?.distanceMeters ?: 0),
                 "walking_minutes" to (closest?.walkingMinutes ?: 0),
                 "driving_minutes" to (closest?.drivingMinutes ?: 0),
-                "screen_opened" to openScreen,
                 "is_plural" to isPlural,
                 "nearby_places" to topPlacesData
-            )
+            ) + screenFacts
         )
     }
 
@@ -181,8 +187,8 @@ class MapsSkill(
         originLon: Double,
         displayName: String,
         gpsActive: Boolean
-    ) {
-        try {
+    ): Boolean {
+        return try {
             val mapUri = when {
                 destLat != null && destLon != null ->
                     Uri.parse("https://www.google.com/maps/dir/?api=1&origin=$originLat,$originLon&destination=$destLat,$destLon&travelmode=walking")
@@ -197,12 +203,12 @@ class MapsSkill(
                 setPackage("com.google.android.apps.maps")
             }
 
-            val launcher = intentLauncher
-            if (launcher != null) {
-                launcher(mapIntent)
-            }
+            val launcher = intentLauncher ?: return false
+            launcher(mapIntent)
+            true
         } catch (e: Exception) {
             Log.e(TAG, "Error construyendo intent de Maps: ${e.message}")
+            false
         }
     }
 }
