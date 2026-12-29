@@ -48,7 +48,7 @@ Ninguna de las dos guardas existentes veía esta clase: el barrido de fallos cue
 
 ### 1. El hecho tiene un solo dueño
 
-`skills/MapLaunchFacts.kt` (34 líneas) es el único lugar que escribe el vocabulario del resultado:
+`skills/MapLaunchFacts.kt` (35 líneas) es el único lugar que escribe el vocabulario del resultado:
 
 ```kotlin
 internal fun mapLaunchFacts(opened: Boolean, destination: String, appUsed: String? = null)
