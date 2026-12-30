@@ -2,6 +2,7 @@ package com.fifo.voicepipeline.skills
 
 import android.location.Location
 import com.fifo.voicepipeline.location.FifoNavigationManager
+import com.fifo.voicepipeline.location.FifoOrientationHelper
 import com.fifo.voicepipeline.location.InMemoryLocationAdapter
 import com.fifo.voicepipeline.location.NearbyPlaceMatch
 import com.fifo.voicepipeline.location.SpokenRouteGuidance
@@ -51,6 +52,8 @@ class GeoIntentSeamTest {
         drivingMinutes = 1,
         blocks = 2,
         fullAddressText = "Manquehue Norte 1234, Vitacura",
+        turnDegrees = 12,
+        isFacingTarget = true,
         relativeDirection = "continúa recto"
     )
 
@@ -263,6 +266,8 @@ class GeoIntentSeamTest {
             walkingMinutes = 25,
             drivingMinutes = 5,
             cardinalDirection = "hacia el nororiente",
+            turnDegrees = 48,
+            isFacingTarget = false,
             relativeDirection = "gire levemente a la derecha",
             spokenGuidance = "El consultorio queda a 1.9 kilómetros.",
             destinationLat = -33.4050,
@@ -291,6 +296,8 @@ class GeoIntentSeamTest {
         walkingMinutes = 25,
         drivingMinutes = 5,
         cardinalDirection = "hacia el nororiente",
+        turnDegrees = 48,
+        isFacingTarget = false,
         relativeDirection = "gire levemente a la derecha",
         spokenGuidance = "El consultorio queda a 1.9 kilómetros.",
         destinationLat = -33.4050,
@@ -355,6 +362,11 @@ class GeoIntentSeamTest {
         assertEquals(false, facts["screen_opened"])
         assertEquals("map_app_unavailable", facts["error"])
         assertFalse("app_used" in facts)
+        assertEquals(
+            "el mapa no abrió, pero el rumbo sigue siendo cierto y el modelo lo necesita",
+            0,
+            facts["turn_degrees"]
+        )
     }
 
     @Test
@@ -374,6 +386,8 @@ class GeoIntentSeamTest {
         assertEquals("map_app_unavailable", facts["error"])
         assertFalse("app_used" in facts)
         assertEquals("Manquehue Norte 1234, Vitacura", facts["destination"])
+        assertEquals(12, facts["turn_degrees"])
+        assertEquals("hacia el norte", facts["cardinal_direction"])
     }
 
     @Test
@@ -394,6 +408,8 @@ class GeoIntentSeamTest {
         assertEquals(true, facts["screen_opened"])
         assertEquals("Google Maps", facts["app_used"])
         assertFalse("un éxito no lleva razón de fallo", "error" in facts)
+        assertEquals(48, facts["turn_degrees"])
+        assertEquals(false, facts["facing_target"])
     }
 
     @Test
@@ -433,5 +449,101 @@ class GeoIntentSeamTest {
             ToolPayloadFilter.toolPayload(result)["fallback_phrase"]
         )
         assertEquals(false, modelFacts(result)["screen_opened"])
+    }
+
+    // ── El rumbo es un número, no una oración (#46 5h) ────────────────────
+
+    @Test
+    fun `NavigationDirectionsSkill publica el giro al confirmar un destino pendiente`() = runTest {
+        navManager.setPendingDestination(oxxoNearby)
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(mapOf("destination" to "sí"))
+        val facts = modelFacts(result)
+
+        // Sin brújula ni GPS en el JVM el rumbo calculado es cero: el teléfono apunta al destino.
+        assertEquals(0, facts["turn_degrees"])
+        assertEquals(true, facts["facing_target"])
+        assertEquals("hacia el norte", facts["cardinal_direction"])
+
+        val respaldo = FifoOrientationHelper.getRelativeTurnInstruction(0f, 0f).instruction
+        assertTrue(
+            "la oración de respaldo tiene que seguir existiendo para el modo sin modelo",
+            (ToolPayloadFilter.toolPayload(result)["fallback_phrase"] as String).contains(respaldo)
+        )
+        assertFalse(
+            "la oración viajó como dato y el modelo la repite en vez de componer el giro: $facts",
+            facts.containsValue(respaldo)
+        )
+    }
+
+    @Test
+    fun `NavigationDirectionsSkill publica el giro del local encontrado`() = runTest {
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(mapOf("destination" to "oxxo"))
+        val facts = modelFacts(result)
+
+        assertEquals(12, facts["turn_degrees"])
+        assertEquals(true, facts["facing_target"])
+        assertEquals("hacia el norte", facts["cardinal_direction"])
+        assertFalse(
+            "la oración del local volvió al payload: $facts",
+            facts.containsValue(oxxoNearby.relativeDirection)
+        )
+    }
+
+    @Test
+    fun `NavigationDirectionsSkill publica el giro de la ruta hablada`() = runTest {
+        locationAdapter.spokenRouteGuidanceResult = routeGuidanceFixture()
+        val skill = NavigationDirectionsSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(mapOf("destination" to "Consultorio Dra. Rojas"))
+        val facts = modelFacts(result)
+
+        assertEquals(48, facts["turn_degrees"])
+        assertEquals(false, facts["facing_target"])
+        assertEquals("hacia el nororiente", facts["cardinal_direction"])
+        assertFalse(
+            "la indicación relativa se publicó como oración en vez de número: $facts",
+            facts.containsValue("gire levemente a la derecha")
+        )
+    }
+
+    @Test
+    fun `NavigationSessionSkill publica el giro y no la oracion de respaldo`() = runTest {
+        navManager.startNavigation(
+            name = "OXXO Manquehue",
+            latitude = oxxoNearby.latitude,
+            longitude = oxxoNearby.longitude,
+            fullAddress = oxxoNearby.fullAddressText,
+            road = oxxoNearby.road
+        )
+        val skill = NavigationSessionSkill(
+            locationAdapter = locationAdapter,
+            navigationManager = navManager
+        )
+
+        val result = skill.execute(mapOf("action" to "status"))
+        val facts = modelFacts(result)
+
+        assertEquals(true, facts["route_active"])
+        assertEquals(0, facts["turn_degrees"])
+        assertEquals(true, facts["facing_target"])
+        assertEquals("hacia el norte", facts["cardinal_direction"])
+        assertFalse(
+            "la sesión de ruta volvió a mandar la oración armada: con el número delante el " +
+                "modelo la repetía en vez de reorientar (#46 5h). Payload: $facts",
+            "relative_instruction" in facts
+        )
     }
 }

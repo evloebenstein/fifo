@@ -14,7 +14,7 @@ import com.fifo.voicepipeline.location.LocationAdapter
  * resumen sin repetir una locución fija.
  *
  * No redacta respuestas: devuelve datos (`planned_stops`, `paused`,
- * `relative_instruction`, etc.) y un `spokenFeedback` de emergencia.
+ * `turn_degrees`, `cardinal_direction`, etc.) y un `spokenFeedback` de emergencia.
  */
 class NavigationSessionSkill(
     private val locationAdapter: LocationAdapter,
@@ -31,7 +31,10 @@ class NavigationSessionSkill(
         "Gestiona el estado conversacional de una ruta activa: anota encargos en el camino " +
             "(add_stop), marca pausas o más tiempo (pause), reanuda cuando el usuario está listo " +
             "(resume), registra una corrección de la ruta (correct), marca encargos realizados " +
-            "(complete_stops) o consulta el estado (status)."
+            "(complete_stops) o consulta el estado (status). " +
+            "El estado de la ruta trae 'turn_degrees' (giro en sentido horario desde donde apunta el teléfono " +
+            "hasta el destino: 0 = de frente, 90 = a su derecha, 180 = a sus espaldas, 270 = a su izquierda), " +
+            "'facing_target' y 'cardinal_direction': redacta la orientación con esos números."
 
     override val parameterSchemaJson: String = """
     {
@@ -187,10 +190,10 @@ class NavigationSessionSkill(
             "destination_address" to dest.fullAddress,
             "distance_meters" to report?.distanceMeters,
             "blocks" to report?.blocks,
-            "walking_minutes" to report?.walkingMinutes,
-            "relative_instruction" to report?.relativeInstruction,
-            "cardinal_direction" to report?.cardinalDirection
-        )
+            "walking_minutes" to report?.walkingMinutes
+        ) + (report?.let {
+            orientationFacts(it.cardinalDirection, it.turnDegrees, it.isFacingTarget)
+        } ?: emptyMap())
     }
 
     private fun readMinutes(raw: Any?): Int? = when (raw) {

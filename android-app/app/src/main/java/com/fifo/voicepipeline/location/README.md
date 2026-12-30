@@ -37,8 +37,14 @@ Callers (Skills, VoiceIntentRouter, SpeechCognitionSeam)
 
 `FifoNavigationManager.buildSystemPromptContext()` es la **única** fuente de
 contexto espacial del prompt: calle, comuna, orientación de la brújula, destino
-activo, distancia restante, cuadras, indicación relativa, estado de desvío y
+activo, distancia restante, cuadras, giro relativo en grados, estado de desvío y
 destino pendiente.
+
+El giro viaja como número (`turnDegrees`: grados horarios desde donde apunta el
+teléfono hasta el destino; 0 = de frente, 90 = a su derecha, 180 = a sus espaldas,
+270 = a su izquierda) y no como oración. `RelativeTurnInfo.instruction` es el
+respaldo offline: el prompt no lo interpola ni ofrece una plantilla de ejemplo con
+la indicación adentro (ADR-0067).
 
 Las preguntas “¿dónde estoy?”, “¿dónde voy?” o “¿cuánto falta?” no se responden
 con plantillas locales: `VoiceIntentRouter` las delega al LLM, que redacta con
@@ -49,10 +55,12 @@ de frases enlatadas.
 
 `FifoNavigationManager` no elige frases. Cuando detecta algo emite un
 `NavigationNotice` (`ARRIVED`, `OFF_COURSE`, `APPROACHING_100M`,
-`APPROACHING_50M`, `STALLED`) con destino, calle, distancia, indicación
-relativa, rumbo, segundos detenido, encargos pendientes y pausa. El pipeline
-pide al LLM que lo redacte; `NavigationNotice.fallbackSpeech()` es el único
-texto estático y solo se usa si el modelo no responde.
+`APPROACHING_50M`, `STALLED`) con destino, calle, distancia, giro en grados,
+rumbo, segundos detenido, encargos pendientes y pausa. El pipeline
+pide al LLM que lo redacte con el número, no con la indicación armada;
+`NavigationNotice.fallbackSpeech()` es el único texto estático y solo se usa si el
+modelo no responde. `relativeInstruction` sobrevive únicamente para ese respaldo
+(ADR-0067).
 
 `NavigationSessionMemory` guarda lo que pasa entre medio: encargos
 (`comprar pan`), pausas (`conversando un rato`, con o sin plazo) y correcciones

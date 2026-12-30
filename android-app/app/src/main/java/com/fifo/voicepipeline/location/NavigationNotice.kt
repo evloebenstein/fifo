@@ -31,6 +31,12 @@ data class NavigationNotice(
     val relativeInstruction: String,
     val cardinalDirection: String,
     val isFacingTarget: Boolean,
+    /**
+     * Giro en grados horarios desde donde apunta el teléfono hasta el destino
+     * (0 = de frente, 90 = a su derecha, 180 = a sus espaldas, 270 = a su izquierda).
+     * Es el hecho con el que el LLM compone; [relativeInstruction] es la oración de respaldo.
+     */
+    val turnDegrees: Int,
     val stalledSeconds: Int = 0,
     val plannedStops: List<String> = emptyList(),
     val pauseReason: String = ""

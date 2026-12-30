@@ -75,8 +75,9 @@ class FifoNavigationManager(
         val blocks: Int,
         val targetBearing: Float,
         val cardinalDirection: String,
-        val relativeInstruction: String,
         val isFacingTarget: Boolean,
+        /** Giro horario en grados desde donde apunta el teléfono hasta el destino. */
+        val turnDegrees: Int,
         val streetName: String,
         val isArrived: Boolean,
         val isOffCourse: Boolean
@@ -308,8 +309,8 @@ class FifoNavigationManager(
             blocks = blocks,
             targetBearing = targetBearing,
             cardinalDirection = cardinal,
-            relativeInstruction = turnInfo.instruction,
             isFacingTarget = turnInfo.isFacingTarget,
+            turnDegrees = turnInfo.differenceDegrees,
             streetName = dest.road.ifBlank { dest.fullAddress },
             isArrived = isArrived,
             isOffCourse = isOffCourse
@@ -361,9 +362,9 @@ class FifoNavigationManager(
             - CALLE PRINCIPAL: ${report.streetName}
             - DISTANCIA RESTANTE: $distText (aprox ${report.walkingMinutes} min a pie, ${report.blocks} cuadras).
             - RUMBO HACIA EL DESTINO: ${report.cardinalDirection} (${report.targetBearing.toInt()}°).
-            - INDICACIÓN RELATIVA SEGÚN HACIA DÓNDE MIRA EL USUARIO: "${report.relativeInstruction}".
+            - GIRO RELATIVO: ${report.turnDegrees}° en sentido horario desde donde apunta el teléfono hasta el destino (0 = de frente, 90 = a su derecha, 180 = a sus espaldas, 270 = a su izquierda). Ya apunta hacia allá: ${if (report.isFacingTarget) "sí" else "no"}.
             - ESTADO DE RUTA: ${if (report.isOffCourse) "¡EL USUARIO SE DESVIÓ DEL CAMINO!" else "En camino correcto hacia el destino."}
-            - REGLA DE ORO DE ACOMPAÑAMIENTO: El usuario ESTÁ EN CAMINO hacia este destino. Si pregunta "¿a dónde voy?", "¿y ahora?", "¿por dónde sigo?", respóndele directamente con base en su orientación actual y la distancia restante (ej: "Para ir al ${report.destinationName}, ${report.relativeInstruction} y camina unas ${report.blocks} cuadras por ${report.streetName}"). NUNCA digas que no te acuerdas ni inventes otra dirección.
+            - REGLA DE ORO DE ACOMPAÑAMIENTO: El usuario ESTÁ EN CAMINO hacia este destino. Si pregunta "¿a dónde voy?", "¿y ahora?", "¿por dónde sigo?", respóndele con el giro relativo, el rumbo y la distancia restante de arriba, redactado con tus palabras según lo que la persona acaba de decir. NUNCA digas que no te acuerdas ni inventes otra dirección.
             - SI EL USUARIO CORRIGE LA RUTA O INDICA QUE FIFO SE EQUIVOCÓ: reconócelo, registra la corrección con 'manage_navigation_session' (action=correct) y reorienta con la información nueva y su orientación actual; si no alcanza el contexto, investiga con 'web_search' antes de afirmar una calle.
             - SI HABLA DE OTRA COSA: responde esa conversación sin perder la ruta; retómala cuando corresponda o cuando el usuario lo pida.
             """.trimIndent()
@@ -468,7 +469,8 @@ class FifoNavigationManager(
                     walkingMinutes = 1,
                     relativeInstruction = turnInfo.instruction,
                     cardinalDirection = cardinal,
-                    isFacingTarget = turnInfo.isFacingTarget
+                    isFacingTarget = turnInfo.isFacingTarget,
+                    turnDegrees = turnInfo.differenceDegrees
                 )
             )
             stopNavigation()
@@ -510,6 +512,7 @@ class FifoNavigationManager(
                             relativeInstruction = turnInfo.instruction,
                             cardinalDirection = cardinal,
                             isFacingTarget = turnInfo.isFacingTarget,
+                            turnDegrees = turnInfo.differenceDegrees,
                             stalledSeconds = stationarySec.toInt()
                         )
                     )
@@ -537,7 +540,8 @@ class FifoNavigationManager(
                             walkingMinutes = (distanceMeters / 75).coerceAtLeast(1),
                             relativeInstruction = turnInfo.instruction,
                             cardinalDirection = cardinal,
-                            isFacingTarget = turnInfo.isFacingTarget
+                            isFacingTarget = turnInfo.isFacingTarget,
+                            turnDegrees = turnInfo.differenceDegrees
                         )
                     )
                 }
@@ -562,7 +566,8 @@ class FifoNavigationManager(
                         walkingMinutes = 1,
                         relativeInstruction = turnInfo.instruction,
                         cardinalDirection = cardinal,
-                        isFacingTarget = turnInfo.isFacingTarget
+                        isFacingTarget = turnInfo.isFacingTarget,
+                        turnDegrees = turnInfo.differenceDegrees
                     )
                 )
             } else if (distanceMeters in 85..130 && !announcedMilestones.contains(100) && timeSinceSpeech >= 25_000L) {
@@ -579,7 +584,8 @@ class FifoNavigationManager(
                         walkingMinutes = (distanceMeters / 75).coerceAtLeast(1),
                         relativeInstruction = turnInfo.instruction,
                         cardinalDirection = cardinal,
-                        isFacingTarget = turnInfo.isFacingTarget
+                        isFacingTarget = turnInfo.isFacingTarget,
+                        turnDegrees = turnInfo.differenceDegrees
                     )
                 )
             }

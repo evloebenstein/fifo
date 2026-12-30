@@ -31,13 +31,19 @@ import com.fifo.voicepipeline.skills.SkillResult
  * `destination_lat`/`destination_lon` no las acepta ningún esquema del catálogo como
  * parámetro. `id` no está en la lista y sí llega: viaja anidado dentro de `reminders`,
  * y el filtro decide sobre las claves de primer nivel.
+ *
+ * Cuatro claves de rumbo se borraron por no tener productor (#46 5h): `cardinalDirection`,
+ * `turn` y `heading` no aparecen en ningún archivo de `src/main` fuera de esta lista, y
+ * `relative_instruction` perdió su único productor cuando la sesión de ruta pasó a mandar
+ * el número. Una clave que nadie produce no es información: es la invitación a que un
+ * productor futuro elija la grafía equivocada.
  */
 internal object ToolPayloadFilter {
 
     val PUBLISHED_KEYS: Set<String> = setOf(
         "destination", "distance_meters", "walking_minutes",
-        "driving_minutes", "cardinalDirection", "title",
-        "summary", "heading", "screen_opened", "success",
+        "driving_minutes", "title",
+        "summary", "screen_opened", "success",
         "is_plural", "nearby_places",
         // Contexto de ubicación y conciencia espacial
         "address", "city", "gps_active", "latitude", "longitude",
@@ -54,9 +60,16 @@ internal object ToolPayloadFilter {
         // `success = false` sin nada que narrar y rellena el hueco solo.
         "skill", "error", "detail",
         // Contexto y necesidad de navegación
-        "street", "road", "turn", "blocks", "app_used",
+        "street", "road", "blocks", "app_used",
         "needs_destination", "purpose_type", "route_active",
-        "destination_address", "relative_instruction", "cardinal_direction",
+        "destination_address", "cardinal_direction",
+        // El rumbo es un número, no una oración (#46 5h): `turn_degrees` es el giro
+        // horario desde donde apunta el teléfono hasta el destino (0 = de frente,
+        // 90 = a su derecha, 180 = a sus espaldas, 270 = a su izquierda) y
+        // `facing_target` dice si ya apunta hacia allá. La oración armada («gire a su
+        // derecha») es el respaldo offline y no viaja: con el número delante, lo más
+        // barato para el modelo era repetirla.
+        "turn_degrees", "facing_target",
         "planned_stops", "added_stop", "completed_stops",
         "paused", "pause_reason", "pause_minutes", "resumed",
         "corrected_route", "last_correction",

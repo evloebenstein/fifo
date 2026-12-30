@@ -450,6 +450,8 @@ object FifoLocationHelper {
             drivingMinutes = drivingMinutes,
             cardinalDirection = cardinal,
             relativeDirection = turnInfo.instruction,
+            turnDegrees = turnInfo.differenceDegrees,
+            isFacingTarget = turnInfo.isFacingTarget,
             spokenGuidance = spoken,
             destinationLat = destLat,
             destinationLon = destLon
@@ -603,7 +605,9 @@ object FifoLocationHelper {
                             drivingMinutes = drivingMin,
                             blocks = blocks,
                             fullAddressText = fullAddress,
-                            relativeDirection = turnInfo.instruction
+                            relativeDirection = turnInfo.instruction,
+                            turnDegrees = turnInfo.differenceDegrees,
+                            isFacingTarget = turnInfo.isFacingTarget
                         )
                     )
                 }
@@ -762,7 +766,9 @@ object FifoLocationHelper {
                                 drivingMinutes = drivingMin,
                                 blocks = blocks,
                                 fullAddressText = fullAddress,
-                                relativeDirection = turnInfo.instruction
+                                relativeDirection = turnInfo.instruction,
+                                turnDegrees = turnInfo.differenceDegrees,
+                                isFacingTarget = turnInfo.isFacingTarget
                             )
                         )
                     }
@@ -796,6 +802,9 @@ data class NearbyPlaceMatch(
     val drivingMinutes: Int,
     val blocks: Int,
     val fullAddressText: String,
+    /** Giro horario en grados desde donde apunta el teléfono hasta el local. */
+    val turnDegrees: Int,
+    val isFacingTarget: Boolean,
     val relativeDirection: String = "al frente"
 )
 
@@ -808,6 +817,9 @@ data class SpokenRouteGuidance(
     val walkingMinutes: Int,
     val drivingMinutes: Int,
     val cardinalDirection: String,
+    /** Giro horario en grados desde donde apunta el teléfono hasta el destino. */
+    val turnDegrees: Int,
+    val isFacingTarget: Boolean,
     val relativeDirection: String = "al frente",
     val spokenGuidance: String,
     val destinationLat: Double = 0.0,

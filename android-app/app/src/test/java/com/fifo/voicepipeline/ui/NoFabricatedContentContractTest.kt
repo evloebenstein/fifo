@@ -683,6 +683,114 @@ class NoFabricatedContentContractTest {
     }
 
     /**
+     * El rumbo es un número y la oración queda de respaldo (#46 5h).
+     *
+     * `RelativeTurnInfo.differenceDegrees` se calculaba en cada guía y no lo leía nadie en
+     * el árbol: los cuatro caminos que hablan de orientación —la herramienta, la sesión de
+     * ruta, el system prompt de la ruta activa y el aviso autónomo— mandaban `instruction`,
+     * una oración armada. Con la oración delante y ningún número, lo más barato para el
+     * modelo era repetirla; el prompt de la ruta activa hasta le daba una plantilla de
+     * ejemplo con la indicación adentro.
+     *
+     * La guarda es estática sobre el cableado. Que el número llegue al modelo lo prueba
+     * `GeoIntentSeamTest` sobre los seis sitios con rumbo y la sesión de ruta.
+     *
+     * Los nueve sitios del productor se cuentan aquí y no con una prueba de comportamiento:
+     * sin brújula ni `Location.distanceBetween` el giro calculado en el JVM vale 0, así que
+     * fijarlo a mano en 0 sobrevivió a la primera pasada de sondas (N7). Las pruebas de
+     * comportamiento inyectan el giro distinto más abajo, donde ya no hay hardware.
+     */
+    @Test
+    fun `el rumbo viaja como numero y la oracion queda de respaldo`() {
+        val nav = codeWithoutComments("skills/NavigationDirectionsSkill.kt")
+        val session = codeWithoutComments("skills/NavigationSessionSkill.kt")
+        val manager = codeWithoutComments("location/FifoNavigationManager.kt")
+        val dialog = codeWithoutComments("network/GroqDialogClient.kt")
+        val filter = codeWithoutComments("network/ToolPayloadFilter.kt")
+
+        assertEquals(
+            "los seis sitios con rumbo de la guía tienen que pedirle el rumbo al dueño",
+            6,
+            Regex("orientationFacts\\(").findAll(nav).count(),
+        )
+        assertEquals(
+            "la guía tiene siete retornos: seis con rumbo y `missing_destination`, que no tiene " +
+                "destino al que apuntar. Un retorno nuevo tiene que decidir si lleva rumbo",
+            7,
+            Regex("return SkillResult\\(").findAll(nav).count(),
+        )
+        assertEquals(
+            "la sesión de ruta dejó de pedirle el rumbo al dueño",
+            1,
+            Regex("orientationFacts\\(").findAll(session).count(),
+        )
+        assertFalse(
+            "la sesión de ruta volvió a publicar la oración armada (#46 5h)",
+            session.contains("relative_instruction"),
+        )
+        assertFalse(
+            "el prompt de la ruta activa volvió a interpolar la oración: el modelo la repite " +
+                "en vez de componer el giro (#46 5h)",
+            manager.contains("report.relativeInstruction"),
+        )
+        assertFalse(
+            "NavigationGuidanceReport volvió a declarar la oración: el informe lleva hechos",
+            manager.contains("val relativeInstruction: String"),
+        )
+        assertTrue(
+            "el prompt de la ruta activa no manda el giro en grados",
+            manager.contains("report.turnDegrees"),
+        )
+        assertTrue(
+            "el aviso autónomo no manda el giro en grados",
+            dialog.contains("notice.turnDegrees"),
+        )
+        assertFalse(
+            "el aviso autónomo volvió a mandar la oración de respaldo como dato (#46 5h)",
+            dialog.contains("notice.relativeInstruction"),
+        )
+        assertFalse(
+            "el filtro volvió a listar claves de rumbo sin productor: `cardinalDirection`, " +
+                "`turn`, `heading` y `relative_instruction` no las produce nadie (#46 5h)",
+            Regex("\"(cardinalDirection|turn|heading|relative_instruction)\"").containsMatchIn(filter),
+        )
+        assertTrue(
+            "el filtro no publica el giro en grados y si apunta al destino",
+            filter.contains("\"turn_degrees\"") && filter.contains("\"facing_target\""),
+        )
+        assertTrue(
+            "el dueño del rumbo no declara las tres claves",
+            codeWithoutComments("skills/OrientationFacts.kt").let { owner ->
+                owner.contains("\"cardinal_direction\" to") &&
+                    owner.contains("\"turn_degrees\" to") &&
+                    owner.contains("\"facing_target\" to")
+            },
+        )
+
+        for ((file, sites) in listOf(
+            "location/FifoLocationHelper.kt" to 3,
+            "location/FifoNavigationManager.kt" to 6,
+        )) {
+            val producer = codeWithoutComments(file)
+            for ((field, value) in listOf(
+                "turnDegrees" to "turnInfo.differenceDegrees",
+                "isFacingTarget" to "turnInfo.isFacingTarget",
+            )) {
+                assertEquals(
+                    "$file: los $sites sitios que llenan $field tienen que leer el giro calculado",
+                    sites,
+                    Regex("$field = ${Regex.escape(value)}").findAll(producer).count(),
+                )
+                assertEquals(
+                    "$file: un sitio escribe $field con otra expresión en vez del giro calculado",
+                    sites,
+                    Regex("$field = ").findAll(producer).count(),
+                )
+            }
+        }
+    }
+
+    /**
      * Ningún fallo de `src/main` devuelve una oración armada (#46 5c).
      *
      * El trinquete se midió tres veces: 19 fallos con oración en 5 archivos antes de 5b, 7 en 4
