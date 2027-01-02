@@ -2713,6 +2713,8 @@ class DeviceLocationUpdateRequest(BaseModel):
 # -----------------------------------------------------------------------------
 @app.get("/health")
 def health_check():
+    conn = None
+    cursor = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor(dictionary=True)
@@ -2722,8 +2724,6 @@ def health_check():
         posts_cnt = cursor.fetchone()["total_posts"]
         cursor.execute("SELECT COUNT(*) AS total_fragments FROM conversation_fragments")
         frags_cnt = cursor.fetchone()["total_fragments"]
-        cursor.close()
-        conn.close()
         return {
             "status": "ok",
             "database": DB_NAME,
@@ -2735,6 +2735,11 @@ def health_check():
         }
     except Exception:
         raise HTTPException(status_code=500, detail="Error de conexión a la base de datos")
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.get("/users", dependencies=[Depends(require_device_token)])
@@ -2747,9 +2752,11 @@ def list_all_users(
     No expone email, contactos de emergencia, dirección ni intereses: solo lo
     necesario para el selector de perfiles de la app.
     """
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         cursor.execute("""
             SELECT u.id, u.full_name, u.estimated_age, u.city, u.short_quote,
                    u.avatar_bg_hex, p.bio_ai
@@ -2764,8 +2771,10 @@ def list_all_users(
             u["tastes"] = [r["name"] for r in cursor.fetchall()]
         return {"users": users, "limit": limit, "offset": offset}
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/auth/google")
@@ -2782,9 +2791,11 @@ def authenticate_google_user(req: GoogleAuthRequest):
     display_name = claims["name"] or (req.full_name or "").strip() or "Usuario de Google"
     avatar_url = claims["picture"] or req.avatar_url
 
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         # 1. Solo se reconoce la cuenta por su google_id verificado.
         cursor.execute("""
             SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone, p.preferred_address
@@ -2887,115 +2898,119 @@ def authenticate_google_user(req: GoogleAuthRequest):
             "message": f"Nuevo perfil creado para {display_name} con Google"
         }
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users")
 def create_user_profile(req: UserCreateRequest):
     """Crea un nuevo perfil de usuario en la base de datos MySQL (onboarding o registro manual)."""
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
-        clean_name = req.full_name.strip()
-        if not clean_name:
-            raise HTTPException(status_code=400, detail="El nombre completo es obligatorio")
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            clean_name = req.full_name.strip()
+            if not clean_name:
+                raise HTTPException(status_code=400, detail="El nombre completo es obligatorio")
 
-        raw_slug = re.sub(r'[^a-zA-Z0-9]', '', clean_name.lower().split()[0])[:8] or "user"
-        user_id = f"usr_{raw_slug}_{uuid.uuid4().hex[:6]}"
+            raw_slug = re.sub(r'[^a-zA-Z0-9]', '', clean_name.lower().split()[0])[:8] or "user"
+            user_id = f"usr_{raw_slug}_{uuid.uuid4().hex[:6]}"
 
-        age = req.estimated_age
-        byear = req.birth_year
-        if byear and not age:
-            age = max(18, min(120, 2026 - byear))
-        elif age and not byear:
-            byear = 2026 - age
-        else:
-            age = age or 68
-            byear = byear or 1958
+            age = req.estimated_age
+            byear = req.birth_year
+            if byear and not age:
+                age = max(18, min(120, 2026 - byear))
+            elif age and not byear:
+                byear = 2026 - age
+            else:
+                age = age or 68
+                byear = byear or 1958
 
-        bdate = req.birth_date or f"Año {byear}"
-        gender = req.gender_identity or "Mujer"
-        city = req.city or "Santiago, Chile"
+            bdate = req.birth_date or f"Año {byear}"
+            gender = req.gender_identity or "Mujer"
+            city = req.city or "Santiago, Chile"
 
-        if req.email and req.email.strip():
-            clean_email = req.email.strip().lower()
-            cursor.execute("SELECT id FROM users WHERE LOWER(email) = %s", (clean_email,))
-            if cursor.fetchone():
-                clean_email = f"{raw_slug}_{uuid.uuid4().hex[:4]}@fifo.app"
-        else:
-            clean_email = f"{raw_slug}_{uuid.uuid4().hex[:6]}@fifo.app"
+            if req.email and req.email.strip():
+                clean_email = req.email.strip().lower()
+                cursor.execute("SELECT id FROM users WHERE LOWER(email) = %s", (clean_email,))
+                if cursor.fetchone():
+                    clean_email = f"{raw_slug}_{uuid.uuid4().hex[:4]}@fifo.app"
+            else:
+                clean_email = f"{raw_slug}_{uuid.uuid4().hex[:6]}@fifo.app"
 
-        short_quote = req.short_quote or "Me alegra compartir mi día a día con Fifo."
-        avatar_bg = 4293514751
+            short_quote = req.short_quote or "Me alegra compartir mi día a día con Fifo."
+            avatar_bg = 4293514751
 
-        cursor.execute("""
-            INSERT INTO users (id, full_name, email, birth_date, birth_year, estimated_age, gender_identity, city, avatar_url, avatar_bg_hex, short_quote)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (user_id, clean_name, clean_email, bdate, byear, age, gender, city, req.avatar_url, avatar_bg, short_quote))
-
-        tastes_list = req.initial_tastes or ["Música clásica", "Paseos en el parque", "Cocina tradicional"]
-        tastes_snippet = ", ".join(tastes_list[:3])
-        bio_ai = f"Amante de {tastes_snippet}. Disfruta conversar con calma sobre sus pasatiempos favoritos y compartir anécdotas de su vida diaria con Fifo."
-
-        cursor.execute("""
-            INSERT INTO user_profiles (user_id, bio_ai, interest_tags, emergency_contact_name, emergency_contact_phone, preferred_address, continuous_listening_enabled)
-            VALUES (%s, %s, %s, %s, %s, %s, 0)
-        """, (user_id, bio_ai, json.dumps(tastes_list), req.emergency_contact_name, req.emergency_contact_phone, req.preferred_address))
-
-        for tname in tastes_list:
-            tname_clean = tname.strip()
-            if not tname_clean:
-                continue
             cursor.execute("""
-                INSERT INTO tastes (id, user_id, name, category, is_active)
-                VALUES (%s, %s, %s, 'general', 1)
-                ON DUPLICATE KEY UPDATE is_active = 1
-            """, (f"tst_{uuid.uuid4().hex[:8]}", user_id, tname_clean))
+                INSERT INTO users (id, full_name, email, birth_date, birth_year, estimated_age, gender_identity, city, avatar_url, avatar_bg_hex, short_quote)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (user_id, clean_name, clean_email, bdate, byear, age, gender, city, req.avatar_url, avatar_bg, short_quote))
 
-        cursor.execute("""
-            INSERT INTO memories (id, user_id, emoji, title, detail, learned_date_label)
-            VALUES (%s, %s, '🌱', 'Inicio de tu camino con Fifo', %s, 'Hoy')
-        """, (
-            f"mem_{uuid.uuid4().hex[:8]}",
-            user_id,
-            f"¡Hola {clean_name}! Hoy creamos tu espacio en Fifo. Comenzaremos recordando tus gustos por {tastes_snippet}."
-        ))
+            tastes_list = req.initial_tastes or ["Música clásica", "Paseos en el parque", "Cocina tradicional"]
+            tastes_snippet = ", ".join(tastes_list[:3])
+            bio_ai = f"Amante de {tastes_snippet}. Disfruta conversar con calma sobre sus pasatiempos favoritos y compartir anécdotas de su vida diaria con Fifo."
 
-        cursor.execute("""
-            INSERT INTO device_locations (device_id, user_id, is_connected, last_known_room)
-            VALUES (%s, %s, 0, 'Sala de estar')
-        """, (f"dev_{user_id}", user_id))
+            cursor.execute("""
+                INSERT INTO user_profiles (user_id, bio_ai, interest_tags, emergency_contact_name, emergency_contact_phone, preferred_address, continuous_listening_enabled)
+                VALUES (%s, %s, %s, %s, %s, %s, 0)
+            """, (user_id, bio_ai, json.dumps(tastes_list), req.emergency_contact_name, req.emergency_contact_phone, req.preferred_address))
 
-        cursor.close()
-        conn.close()
+            for tname in tastes_list:
+                tname_clean = tname.strip()
+                if not tname_clean:
+                    continue
+                cursor.execute("""
+                    INSERT INTO tastes (id, user_id, name, category, is_active)
+                    VALUES (%s, %s, %s, 'general', 1)
+                    ON DUPLICATE KEY UPDATE is_active = 1
+                """, (f"tst_{uuid.uuid4().hex[:8]}", user_id, tname_clean))
 
-        return {
-            "status": "ok",
-            "action": "created",
-            "user_id": user_id,
-            "user": {
-                "id": user_id,
-                "full_name": clean_name,
-                "email": clean_email,
-                "birth_date": bdate,
-                "birth_year": byear,
-                "estimated_age": age,
-                "gender_identity": gender,
-                "city": city,
-                "bio_ai": bio_ai,
-                "tastes": tastes_list
-            },
-            "message": f"Perfil creado exitosamente para {clean_name}"
-        }
-    except HTTPException:
-        cursor.close()
-        conn.close()
-        raise
-    except Exception:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=500, detail="Error creando perfil de usuario")
+            cursor.execute("""
+                INSERT INTO memories (id, user_id, emoji, title, detail, learned_date_label)
+                VALUES (%s, %s, '🌱', 'Inicio de tu camino con Fifo', %s, 'Hoy')
+            """, (
+                f"mem_{uuid.uuid4().hex[:8]}",
+                user_id,
+                f"¡Hola {clean_name}! Hoy creamos tu espacio en Fifo. Comenzaremos recordando tus gustos por {tastes_snippet}."
+            ))
+
+            cursor.execute("""
+                INSERT INTO device_locations (device_id, user_id, is_connected, last_known_room)
+                VALUES (%s, %s, 0, 'Sala de estar')
+            """, (f"dev_{user_id}", user_id))
+
+
+            return {
+                "status": "ok",
+                "action": "created",
+                "user_id": user_id,
+                "user": {
+                    "id": user_id,
+                    "full_name": clean_name,
+                    "email": clean_email,
+                    "birth_date": bdate,
+                    "birth_year": byear,
+                    "estimated_age": age,
+                    "gender_identity": gender,
+                    "city": city,
+                    "bio_ai": bio_ai,
+                    "tastes": tastes_list
+                },
+                "message": f"Perfil creado exitosamente para {clean_name}"
+            }
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=500, detail="Error creando perfil de usuario")
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/auth/login", dependencies=[Depends(require_device_token)])
@@ -3010,9 +3025,11 @@ def login_user(req: UserLoginRequest):
     if not ident or len(ident) > 180:
         raise HTTPException(status_code=400, detail="Identificador inválido")
 
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         # Coincidencia exacta por id, email o nombre completo; sin LIKE difuso.
         cursor.execute("""
             SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone, p.preferred_address
@@ -3032,8 +3049,10 @@ def login_user(req: UserLoginRequest):
             "message": f"Sesión iniciada como {user['full_name']}"
         }
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -3041,9 +3060,11 @@ def login_user(req: UserLoginRequest):
 # -----------------------------------------------------------------------------
 @app.get("/users/{user_id}/sync")
 def sync_user_bundle(user_id: str):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         # 1. Usuario y perfil
         cursor.execute("""
             SELECT u.*, p.bio_ai, p.emergency_contact_name, p.emergency_contact_phone,
@@ -3244,8 +3265,10 @@ def sync_user_bundle(user_id: str):
             "dailyRoutines": daily_routines
         }
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -3253,321 +3276,387 @@ def sync_user_bundle(user_id: str):
 # -----------------------------------------------------------------------------
 @app.patch("/users/{user_id}/demographics")
 def update_demographics(user_id: str, req: DemographicsUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
-    current = cursor.fetchone()
-    if not current:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+        current = cursor.fetchone()
+        if not current:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
 
-    new_name = req.full_name if req.full_name else current["full_name"]
-    new_bdate = req.birth_date if req.birth_date else current["birth_date"]
-    new_byear = req.birth_year if req.birth_year else current["birth_year"]
-    new_age = (2026 - req.birth_year) if req.birth_year else current["estimated_age"]
-    new_gender = req.gender_identity if req.gender_identity else current["gender_identity"]
-    new_city = req.city if req.city else current["city"]
+        new_name = req.full_name if req.full_name else current["full_name"]
+        new_bdate = req.birth_date if req.birth_date else current["birth_date"]
+        new_byear = req.birth_year if req.birth_year else current["birth_year"]
+        new_age = (2026 - req.birth_year) if req.birth_year else current["estimated_age"]
+        new_gender = req.gender_identity if req.gender_identity else current["gender_identity"]
+        new_city = req.city if req.city else current["city"]
 
-    cursor.execute("""
-        UPDATE users
-        SET full_name = %s, birth_date = %s, birth_year = %s,
-            estimated_age = %s, gender_identity = %s, city = %s
-        WHERE id = %s
-    """, (new_name, new_bdate, new_byear, new_age, new_gender, new_city, user_id))
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "user_id": user_id, "estimated_age": new_age}
+        cursor.execute("""
+            UPDATE users
+            SET full_name = %s, birth_date = %s, birth_year = %s,
+                estimated_age = %s, gender_identity = %s, city = %s
+            WHERE id = %s
+        """, (new_name, new_bdate, new_byear, new_age, new_gender, new_city, user_id))
+        return {"status": "updated", "user_id": user_id, "estimated_age": new_age}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.put("/users/{user_id}/bio")
 def update_bio(user_id: str, req: BioUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO user_profiles (user_id, bio_ai)
-        VALUES (%s, %s)
-        ON DUPLICATE KEY UPDATE bio_ai = VALUES(bio_ai)
-    """, (user_id, req.bio_ai))
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "user_id": user_id}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO user_profiles (user_id, bio_ai)
+            VALUES (%s, %s)
+            ON DUPLICATE KEY UPDATE bio_ai = VALUES(bio_ai)
+        """, (user_id, req.bio_ai))
+        return {"status": "updated", "user_id": user_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/tastes")
 def manage_tastes(user_id: str, req: TasteActionRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    if req.action.lower() == "remove":
-        cursor.execute("""
-            UPDATE tastes SET is_active = 0
-            WHERE user_id = %s AND LOWER(name) = LOWER(%s)
-        """, (user_id, req.taste_name.strip()))
-        affected = cursor.rowcount
-        cursor.close()
-        conn.close()
-        return {"status": "removed", "taste": req.taste_name, "affected": affected}
-    else:
-        taste_id = f"tst_{uuid.uuid4().hex[:8]}"
-        cursor.execute("""
-            INSERT INTO tastes (id, user_id, name, category, is_active)
-            VALUES (%s, %s, %s, %s, 1)
-            ON DUPLICATE KEY UPDATE is_active = 1, category = VALUES(category)
-        """, (taste_id, user_id, req.taste_name.strip(), req.category))
-        cursor.close()
-        conn.close()
-        return {"status": "added", "id": taste_id, "taste": req.taste_name}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        if req.action.lower() == "remove":
+            cursor.execute("""
+                UPDATE tastes SET is_active = 0
+                WHERE user_id = %s AND LOWER(name) = LOWER(%s)
+            """, (user_id, req.taste_name.strip()))
+            affected = cursor.rowcount
+            return {"status": "removed", "taste": req.taste_name, "affected": affected}
+        else:
+            taste_id = f"tst_{uuid.uuid4().hex[:8]}"
+            cursor.execute("""
+                INSERT INTO tastes (id, user_id, name, category, is_active)
+                VALUES (%s, %s, %s, %s, 1)
+                ON DUPLICATE KEY UPDATE is_active = 1, category = VALUES(category)
+            """, (taste_id, user_id, req.taste_name.strip(), req.category))
+            return {"status": "added", "id": taste_id, "taste": req.taste_name}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/taste-stories")
 def create_taste_story(user_id: str, req: TasteStoryCreateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    story_id = f"t_{uuid.uuid4().hex[:8]}"
+    conn = None
+    cursor = None
     try:
-        cursor.execute("""
-            INSERT INTO taste_stories (
-                id, user_id, title, subtitle, description, tags,
-                icon_category, is_sensitive, explicit_consent, privacy_level, learned_from
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (
-            story_id, user_id, req.title, req.subtitle, req.description,
-            json.dumps(req.tags, ensure_ascii=False), req.icon_category,
-            1 if req.is_sensitive else 0,
-            1 if req.explicit_consent else 0,
-            req.privacy_level, req.learned_from
-        ))
-    except MySQLError:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=400, detail="No se pudo guardar la historia")
-    cursor.close()
-    conn.close()
-    return {"status": "created", "id": story_id}
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        story_id = f"t_{uuid.uuid4().hex[:8]}"
+        try:
+            cursor.execute("""
+                INSERT INTO taste_stories (
+                    id, user_id, title, subtitle, description, tags,
+                    icon_category, is_sensitive, explicit_consent, privacy_level, learned_from
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (
+                story_id, user_id, req.title, req.subtitle, req.description,
+                json.dumps(req.tags, ensure_ascii=False), req.icon_category,
+                1 if req.is_sensitive else 0,
+                1 if req.explicit_consent else 0,
+                req.privacy_level, req.learned_from
+            ))
+        except MySQLError:
+            raise HTTPException(status_code=400, detail="No se pudo guardar la historia")
+        return {"status": "created", "id": story_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/social-posts")
 def publish_social_post(user_id: str, req: SocialPostCreateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT full_name, estimated_age FROM users WHERE id = %s", (user_id,))
-    u = cursor.fetchone()
-    if not u:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-
-    first_name = u["full_name"].split(" ")[0]
-    post_id = f"post_{uuid.uuid4().hex[:8]}"
+    conn = None
+    cursor = None
     try:
-        cursor.execute("""
-            INSERT INTO social_posts (
-                id, user_id, author_name, author_age, relation_label,
-                category, content, time_ago_label, is_sensitive, explicit_consent,
-                likes_count, comments_count, accent_color_hex
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'Recién publicado', %s, %s, 1, 0, %s)
-        """, (
-            post_id, user_id, first_name, u["estimated_age"],
-            f"Comunidad Fifo · {req.category}", req.category, req.content,
-            1 if req.is_sensitive else 0,
-            1 if req.explicit_consent else 0,
-            req.accent_color_hex
-        ))
-    except MySQLError:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=400, detail="No se pudo publicar la entrada")
-    cursor.close()
-    conn.close()
-    return {"status": "published", "id": post_id, "author": first_name}
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT full_name, estimated_age FROM users WHERE id = %s", (user_id,))
+        u = cursor.fetchone()
+        if not u:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+
+        first_name = u["full_name"].split(" ")[0]
+        post_id = f"post_{uuid.uuid4().hex[:8]}"
+        try:
+            cursor.execute("""
+                INSERT INTO social_posts (
+                    id, user_id, author_name, author_age, relation_label,
+                    category, content, time_ago_label, is_sensitive, explicit_consent,
+                    likes_count, comments_count, accent_color_hex
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'Recién publicado', %s, %s, 1, 0, %s)
+            """, (
+                post_id, user_id, first_name, u["estimated_age"],
+                f"Comunidad Fifo · {req.category}", req.category, req.content,
+                1 if req.is_sensitive else 0,
+                1 if req.explicit_consent else 0,
+                req.accent_color_hex
+            ))
+        except MySQLError:
+            raise HTTPException(status_code=400, detail="No se pudo publicar la entrada")
+        return {"status": "published", "id": post_id, "author": first_name}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/reminders")
 def create_reminder(user_id: str, req: ReminderCreateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT full_name FROM users WHERE id = %s", (user_id,))
-    u = cursor.fetchone()
-    first_name = u["full_name"].split(" ")[0] if u else "Amiga"
-    spoken = req.spoken_text or f"{first_name}, son las {req.time_str}: le recuerdo {req.title}."
-    rem_id = f"rem_{uuid.uuid4().hex[:8]}"
-    cursor.execute("""
-        INSERT INTO reminders_and_events (
-            id, user_id, title, time_str, repeat_rule, category, is_completed, spoken_text
-        ) VALUES (%s, %s, %s, %s, %s, %s, 0, %s)
-    """, (rem_id, user_id, req.title, req.time_str, req.repeat_rule, req.category, spoken))
-    cursor.close()
-    conn.close()
-    return {"status": "scheduled", "id": rem_id}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT full_name FROM users WHERE id = %s", (user_id,))
+        u = cursor.fetchone()
+        first_name = u["full_name"].split(" ")[0] if u else "Amiga"
+        spoken = req.spoken_text or f"{first_name}, son las {req.time_str}: le recuerdo {req.title}."
+        rem_id = f"rem_{uuid.uuid4().hex[:8]}"
+        cursor.execute("""
+            INSERT INTO reminders_and_events (
+                id, user_id, title, time_str, repeat_rule, category, is_completed, spoken_text
+            ) VALUES (%s, %s, %s, %s, %s, %s, 0, %s)
+        """, (rem_id, user_id, req.title, req.time_str, req.repeat_rule, req.category, spoken))
+        return {"status": "scheduled", "id": rem_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.patch("/reminders/{reminder_id}/complete")
 def complete_reminder(reminder_id: str):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE reminders_and_events SET is_completed = 1 WHERE id = %s", (reminder_id,))
-    cursor.close()
-    conn.close()
-    return {"status": "completed", "id": reminder_id}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE reminders_and_events SET is_completed = 1 WHERE id = %s", (reminder_id,))
+        return {"status": "completed", "id": reminder_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.patch("/reminders/{reminder_id}")
 def update_reminder(reminder_id: str, req: ReminderUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    updates = []
-    vals = []
-    if req.title is not None:
-        updates.append("title = %s")
-        vals.append(req.title)
-    if req.time_str is not None:
-        updates.append("time_str = %s")
-        vals.append(req.time_str)
-    if req.category is not None:
-        updates.append("category = %s")
-        vals.append(req.category)
-    if req.repeat_rule is not None:
-        updates.append("repeat_rule = %s")
-        vals.append(req.repeat_rule)
-    if req.is_completed is not None:
-        updates.append("is_completed = %s")
-        vals.append(1 if req.is_completed else 0)
-    if req.spoken_text is not None:
-        updates.append("spoken_text = %s")
-        vals.append(req.spoken_text)
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        updates = []
+        vals = []
+        if req.title is not None:
+            updates.append("title = %s")
+            vals.append(req.title)
+        if req.time_str is not None:
+            updates.append("time_str = %s")
+            vals.append(req.time_str)
+        if req.category is not None:
+            updates.append("category = %s")
+            vals.append(req.category)
+        if req.repeat_rule is not None:
+            updates.append("repeat_rule = %s")
+            vals.append(req.repeat_rule)
+        if req.is_completed is not None:
+            updates.append("is_completed = %s")
+            vals.append(1 if req.is_completed else 0)
+        if req.spoken_text is not None:
+            updates.append("spoken_text = %s")
+            vals.append(req.spoken_text)
 
-    if updates:
-        vals.append(reminder_id)
-        cursor.execute(f"UPDATE reminders_and_events SET {', '.join(updates)} WHERE id = %s", vals)
+        if updates:
+            vals.append(reminder_id)
+            cursor.execute(f"UPDATE reminders_and_events SET {', '.join(updates)} WHERE id = %s", vals)
 
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "id": reminder_id}
+        return {"status": "updated", "id": reminder_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.delete("/reminders/{reminder_id}")
 def delete_reminder(reminder_id: str):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM reminders_and_events WHERE id = %s", (reminder_id,))
-    cursor.close()
-    conn.close()
-    return {"status": "deleted", "id": reminder_id}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM reminders_and_events WHERE id = %s", (reminder_id,))
+        return {"status": "deleted", "id": reminder_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.put("/users/{user_id}/interest-tags")
 def update_user_interest_tags(user_id: str, req: InterestTagsUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO user_profiles (user_id, interest_tags)
-        VALUES (%s, %s)
-        ON DUPLICATE KEY UPDATE interest_tags = VALUES(interest_tags)
-    """, (user_id, json.dumps(req.interest_tags, ensure_ascii=False)))
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "interestTags": req.interest_tags}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO user_profiles (user_id, interest_tags)
+            VALUES (%s, %s)
+            ON DUPLICATE KEY UPDATE interest_tags = VALUES(interest_tags)
+        """, (user_id, json.dumps(req.interest_tags, ensure_ascii=False)))
+        return {"status": "updated", "interestTags": req.interest_tags}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/memories")
 def create_memory(user_id: str, req: MemoryCreateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    mem_id = f"m_{uuid.uuid4().hex[:8]}"
-    cursor.execute("""
-        INSERT INTO memories (id, user_id, emoji, title, detail, learned_date_label)
-        VALUES (%s, %s, %s, %s, %s, %s)
-    """, (mem_id, user_id, req.emoji, req.title, req.detail, req.learned_date_label))
-    cursor.close()
-    conn.close()
-    return {"status": "saved", "id": mem_id}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        mem_id = f"m_{uuid.uuid4().hex[:8]}"
+        cursor.execute("""
+            INSERT INTO memories (id, user_id, emoji, title, detail, learned_date_label)
+            VALUES (%s, %s, %s, %s, %s, %s)
+        """, (mem_id, user_id, req.emoji, req.title, req.detail, req.learned_date_label))
+        return {"status": "saved", "id": mem_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/conversations")
 def save_conversation_dual_layer(user_id: str, req: ConversationSaveRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    srv_id = f"srv_conv_{uuid.uuid4().hex[:8]}"
-    frag_id = f"frag_{uuid.uuid4().hex[:8]}"
-    past_id = f"c_{uuid.uuid4().hex[:8]}"
-    transcript = req.full_transcript or req.summary
-    mins = max(1, req.duration_seconds // 60)
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        srv_id = f"srv_conv_{uuid.uuid4().hex[:8]}"
+        frag_id = f"frag_{uuid.uuid4().hex[:8]}"
+        past_id = f"c_{uuid.uuid4().hex[:8]}"
+        transcript = req.full_transcript or req.summary
+        mins = max(1, req.duration_seconds // 60)
 
-    cursor.execute("""
-        INSERT INTO conversations_full (
-            id, user_id, duration_seconds, turns_json, full_transcript,
-            extracted_topics, named_entities, sentiment_trend
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-    """, (
-        srv_id, user_id, req.duration_seconds,
-        json.dumps(req.turns, ensure_ascii=False),
-        transcript,
-        json.dumps(req.key_topics, ensure_ascii=False),
-        json.dumps(req.named_entities, ensure_ascii=False),
-        req.detected_mood
-    ))
+        cursor.execute("""
+            INSERT INTO conversations_full (
+                id, user_id, duration_seconds, turns_json, full_transcript,
+                extracted_topics, named_entities, sentiment_trend
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (
+            srv_id, user_id, req.duration_seconds,
+            json.dumps(req.turns, ensure_ascii=False),
+            transcript,
+            json.dumps(req.key_topics, ensure_ascii=False),
+            json.dumps(req.named_entities, ensure_ascii=False),
+            req.detected_mood
+        ))
 
-    cursor.execute("""
-        INSERT INTO conversation_fragments (
-            id, user_id, server_conversation_id, key_topics, named_entities,
-            detected_mood, compact_summary, primary_tag, duration_seconds
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-    """, (
-        frag_id, user_id, srv_id,
-        json.dumps(req.key_topics, ensure_ascii=False),
-        json.dumps(req.named_entities, ensure_ascii=False),
-        req.detected_mood, req.summary, req.primary_tag, req.duration_seconds
-    ))
+        cursor.execute("""
+            INSERT INTO conversation_fragments (
+                id, user_id, server_conversation_id, key_topics, named_entities,
+                detected_mood, compact_summary, primary_tag, duration_seconds
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (
+            frag_id, user_id, srv_id,
+            json.dumps(req.key_topics, ensure_ascii=False),
+            json.dumps(req.named_entities, ensure_ascii=False),
+            req.detected_mood, req.summary, req.primary_tag, req.duration_seconds
+        ))
 
-    cursor.execute("""
-        INSERT INTO past_conversations (
-            id, user_id, title, date_label, duration_label, duration_seconds, summary, topic_tag
-        ) VALUES (%s, %s, %s, 'Hoy', %s, %s, %s, %s)
-    """, (
-        past_id, user_id, req.title, f"{mins} min", req.duration_seconds, req.summary, req.primary_tag
-    ))
+        cursor.execute("""
+            INSERT INTO past_conversations (
+                id, user_id, title, date_label, duration_label, duration_seconds, summary, topic_tag
+            ) VALUES (%s, %s, %s, 'Hoy', %s, %s, %s, %s)
+        """, (
+            past_id, user_id, req.title, f"{mins} min", req.duration_seconds, req.summary, req.primary_tag
+        ))
 
-    cursor.close()
-    conn.close()
-    return {
-        "status": "saved",
-        "server_conversation_id": srv_id,
-        "fragment_id": frag_id,
-        "past_conversation_id": past_id
-    }
+        return {
+            "status": "saved",
+            "server_conversation_id": srv_id,
+            "fragment_id": frag_id,
+            "past_conversation_id": past_id
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.patch("/users/{user_id}/device-location")
 def update_device_location(user_id: str, req: DeviceLocationUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT * FROM device_locations WHERE user_id = %s LIMIT 1", (user_id,))
-    cur = cursor.fetchone()
-    if not cur:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Dispositivo no encontrado para este usuario")
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM device_locations WHERE user_id = %s LIMIT 1", (user_id,))
+        cur = cursor.fetchone()
+        if not cur:
+            raise HTTPException(status_code=404, detail="Dispositivo no encontrado para este usuario")
 
-    is_conn = (1 if req.is_connected else 0) if req.is_connected is not None else cur["is_connected"]
-    last_time = req.last_connected_time or ("Conectado ahora" if req.is_connected else cur["last_connected_time"])
-    lat = req.latitude if req.latitude is not None else cur["last_known_latitude"]
-    lon = req.longitude if req.longitude is not None else cur["last_known_longitude"]
-    addr = req.address if req.address is not None else cur["last_known_address"]
-    room = req.room_hint if req.room_hint is not None else cur["last_known_room"]
-    rssi = req.rssi if req.rssi is not None else cur["signal_strength_rssi"]
-    beep = (1 if req.is_beeping else 0) if req.is_beeping is not None else cur["is_beeping"]
+        is_conn = (1 if req.is_connected else 0) if req.is_connected is not None else cur["is_connected"]
+        last_time = req.last_connected_time or ("Conectado ahora" if req.is_connected else cur["last_connected_time"])
+        lat = req.latitude if req.latitude is not None else cur["last_known_latitude"]
+        lon = req.longitude if req.longitude is not None else cur["last_known_longitude"]
+        addr = req.address if req.address is not None else cur["last_known_address"]
+        room = req.room_hint if req.room_hint is not None else cur["last_known_room"]
+        rssi = req.rssi if req.rssi is not None else cur["signal_strength_rssi"]
+        beep = (1 if req.is_beeping else 0) if req.is_beeping is not None else cur["is_beeping"]
 
-    cursor.execute("""
-        UPDATE device_locations
-        SET is_connected = %s, last_connected_time = %s,
-            last_known_latitude = %s, last_known_longitude = %s,
-            last_known_address = %s, last_known_room = %s,
-            signal_strength_rssi = %s, is_beeping = %s
-        WHERE device_id = %s
-    """, (is_conn, last_time, lat, lon, addr, room, rssi, beep, cur["device_id"]))
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "device_id": cur["device_id"]}
+        cursor.execute("""
+            UPDATE device_locations
+            SET is_connected = %s, last_connected_time = %s,
+                last_known_latitude = %s, last_known_longitude = %s,
+                last_known_address = %s, last_known_room = %s,
+                signal_strength_rssi = %s, is_beeping = %s
+            WHERE device_id = %s
+        """, (is_conn, last_time, lat, lon, addr, room, rssi, beep, cur["device_id"]))
+        return {"status": "updated", "device_id": cur["device_id"]}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -3575,99 +3664,47 @@ def update_device_location(user_id: str, req: DeviceLocationUpdateRequest):
 # -----------------------------------------------------------------------------
 @app.get("/users/{user_id}/contacts-relational")
 def list_user_relational_contacts(user_id: str):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("""
-        SELECT id, contact_name AS contactName, phone_number AS phoneNumber,
-               relationship_role AS relationshipRole, closeness_score AS closenessScore,
-               trust_tier AS trustTier, emotional_valence AS emotionalValence,
-               contextual_memory AS contextualMemory, mention_count AS mentionCount,
-               linked_conversation_ids AS linkedConversationIds,
-               CAST(last_mentioned_at AS CHAR) AS lastMentionedAt
-        FROM user_contacts_relational
-        WHERE user_id = %s
-        ORDER BY closeness_score DESC, mention_count DESC
-    """, (user_id,))
-    contacts = []
-    for row in cursor.fetchall():
-        row["linkedConversationIds"] = parse_json_col(row["linkedConversationIds"], [])
-        contacts.append(row)
-    cursor.close()
-    conn.close()
-    return {"contacts": contacts}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT id, contact_name AS contactName, phone_number AS phoneNumber,
+                   relationship_role AS relationshipRole, closeness_score AS closenessScore,
+                   trust_tier AS trustTier, emotional_valence AS emotionalValence,
+                   contextual_memory AS contextualMemory, mention_count AS mentionCount,
+                   linked_conversation_ids AS linkedConversationIds,
+                   CAST(last_mentioned_at AS CHAR) AS lastMentionedAt
+            FROM user_contacts_relational
+            WHERE user_id = %s
+            ORDER BY closeness_score DESC, mention_count DESC
+        """, (user_id,))
+        contacts = []
+        for row in cursor.fetchall():
+            row["linkedConversationIds"] = parse_json_col(row["linkedConversationIds"], [])
+            contacts.append(row)
+        return {"contacts": contacts}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/contacts-relational")
 def create_user_relational_contact(user_id: str, req: RelationalContactCreateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    c_name = req.contact_name.strip()
-    c_phone = req.phone_number.strip() if req.phone_number else None
-
-    # Verificar si el contacto ya existe para evitar duplicados
-    cursor.execute("""
-        SELECT id, closeness_score, contextual_memory, relationship_role, phone_number, linked_conversation_ids
-        FROM user_contacts_relational
-        WHERE user_id = %s AND (
-            LOWER(contact_name) = LOWER(%s)
-            OR (%s IS NOT NULL AND phone_number = %s)
-        ) LIMIT 1
-    """, (user_id, c_name, c_phone, c_phone))
-    existing = cursor.fetchone()
-
-    req_linked = req.linked_conversation_ids or []
-
-    if existing:
-        contact_id = existing["id"]
-        new_score = max(float(existing["closeness_score"]), float(req.closeness_score))
-        new_phone = c_phone or existing["phone_number"]
-        new_role = req.relationship_role if existing["relationship_role"] in ("Contacto del teléfono", "Desconocido") else existing["relationship_role"]
-        new_memory = req.contextual_memory or existing["contextual_memory"]
-        existing_linked = parse_json_col(existing["linked_conversation_ids"], [])
-        merged_linked = list(dict.fromkeys(existing_linked + req_linked))
-
-        cursor.execute("""
-            UPDATE user_contacts_relational
-            SET phone_number = %s, relationship_role = %s, closeness_score = %s,
-                trust_tier = %s, emotional_valence = %s, contextual_memory = %s,
-                linked_conversation_ids = %s
-            WHERE id = %s
-        """, (new_phone, new_role, new_score, req.trust_tier, req.emotional_valence, new_memory,
-              json.dumps(merged_linked, ensure_ascii=False), contact_id))
-        cursor.close()
-        conn.close()
-        return {"status": "updated", "id": contact_id, "linkedConversationIds": merged_linked}
-    else:
-        contact_id = f"ctc_rel_{uuid.uuid4().hex[:8]}"
-        cursor.execute("""
-            INSERT INTO user_contacts_relational (
-                id, user_id, contact_name, phone_number, relationship_role,
-                closeness_score, trust_tier, emotional_valence, contextual_memory,
-                mention_count, linked_conversation_ids
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s)
-        """, (
-            contact_id, user_id, c_name, c_phone,
-            req.relationship_role.strip(), req.closeness_score, req.trust_tier,
-            req.emotional_valence, req.contextual_memory,
-            json.dumps(req_linked, ensure_ascii=False)
-        ))
-        cursor.close()
-        conn.close()
-        return {"status": "created", "id": contact_id, "linkedConversationIds": req_linked}
-
-
-@app.post("/users/{user_id}/contacts-relational/sync")
-def sync_user_relational_contacts_batch(user_id: str, contacts: List[RelationalContactCreateRequest]):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    synced_count = 0
-    for req in contacts:
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         c_name = req.contact_name.strip()
         c_phone = req.phone_number.strip() if req.phone_number else None
-        if not c_name:
-            continue
+
+        # Verificar si el contacto ya existe para evitar duplicados
         cursor.execute("""
-            SELECT id, relationship_role, phone_number, linked_conversation_ids
+            SELECT id, closeness_score, contextual_memory, relationship_role, phone_number, linked_conversation_ids
             FROM user_contacts_relational
             WHERE user_id = %s AND (
                 LOWER(contact_name) = LOWER(%s)
@@ -3675,20 +3712,27 @@ def sync_user_relational_contacts_batch(user_id: str, contacts: List[RelationalC
             ) LIMIT 1
         """, (user_id, c_name, c_phone, c_phone))
         existing = cursor.fetchone()
+
         req_linked = req.linked_conversation_ids or []
 
         if existing:
             contact_id = existing["id"]
+            new_score = max(float(existing["closeness_score"]), float(req.closeness_score))
             new_phone = c_phone or existing["phone_number"]
             new_role = req.relationship_role if existing["relationship_role"] in ("Contacto del teléfono", "Desconocido") else existing["relationship_role"]
+            new_memory = req.contextual_memory or existing["contextual_memory"]
             existing_linked = parse_json_col(existing["linked_conversation_ids"], [])
             merged_linked = list(dict.fromkeys(existing_linked + req_linked))
 
             cursor.execute("""
                 UPDATE user_contacts_relational
-                SET phone_number = %s, relationship_role = %s, linked_conversation_ids = %s
+                SET phone_number = %s, relationship_role = %s, closeness_score = %s,
+                    trust_tier = %s, emotional_valence = %s, contextual_memory = %s,
+                    linked_conversation_ids = %s
                 WHERE id = %s
-            """, (new_phone, new_role, json.dumps(merged_linked, ensure_ascii=False), contact_id))
+            """, (new_phone, new_role, new_score, req.trust_tier, req.emotional_valence, new_memory,
+                  json.dumps(merged_linked, ensure_ascii=False), contact_id))
+            return {"status": "updated", "id": contact_id, "linkedConversationIds": merged_linked}
         else:
             contact_id = f"ctc_rel_{uuid.uuid4().hex[:8]}"
             cursor.execute("""
@@ -3696,102 +3740,171 @@ def sync_user_relational_contacts_batch(user_id: str, contacts: List[RelationalC
                     id, user_id, contact_name, phone_number, relationship_role,
                     closeness_score, trust_tier, emotional_valence, contextual_memory,
                     mention_count, linked_conversation_ids
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s)
             """, (
                 contact_id, user_id, c_name, c_phone,
                 req.relationship_role.strip(), req.closeness_score, req.trust_tier,
                 req.emotional_valence, req.contextual_memory,
                 json.dumps(req_linked, ensure_ascii=False)
             ))
-        synced_count += 1
-    cursor.close()
-    conn.close()
-    return {"status": "synced", "count": synced_count}
+            return {"status": "created", "id": contact_id, "linkedConversationIds": req_linked}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
+
+
+@app.post("/users/{user_id}/contacts-relational/sync")
+def sync_user_relational_contacts_batch(user_id: str, contacts: List[RelationalContactCreateRequest]):
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        synced_count = 0
+        for req in contacts:
+            c_name = req.contact_name.strip()
+            c_phone = req.phone_number.strip() if req.phone_number else None
+            if not c_name:
+                continue
+            cursor.execute("""
+                SELECT id, relationship_role, phone_number, linked_conversation_ids
+                FROM user_contacts_relational
+                WHERE user_id = %s AND (
+                    LOWER(contact_name) = LOWER(%s)
+                    OR (%s IS NOT NULL AND phone_number = %s)
+                ) LIMIT 1
+            """, (user_id, c_name, c_phone, c_phone))
+            existing = cursor.fetchone()
+            req_linked = req.linked_conversation_ids or []
+
+            if existing:
+                contact_id = existing["id"]
+                new_phone = c_phone or existing["phone_number"]
+                new_role = req.relationship_role if existing["relationship_role"] in ("Contacto del teléfono", "Desconocido") else existing["relationship_role"]
+                existing_linked = parse_json_col(existing["linked_conversation_ids"], [])
+                merged_linked = list(dict.fromkeys(existing_linked + req_linked))
+
+                cursor.execute("""
+                    UPDATE user_contacts_relational
+                    SET phone_number = %s, relationship_role = %s, linked_conversation_ids = %s
+                    WHERE id = %s
+                """, (new_phone, new_role, json.dumps(merged_linked, ensure_ascii=False), contact_id))
+            else:
+                contact_id = f"ctc_rel_{uuid.uuid4().hex[:8]}"
+                cursor.execute("""
+                    INSERT INTO user_contacts_relational (
+                        id, user_id, contact_name, phone_number, relationship_role,
+                        closeness_score, trust_tier, emotional_valence, contextual_memory,
+                        mention_count, linked_conversation_ids
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s)
+                """, (
+                    contact_id, user_id, c_name, c_phone,
+                    req.relationship_role.strip(), req.closeness_score, req.trust_tier,
+                    req.emotional_valence, req.contextual_memory,
+                    json.dumps(req_linked, ensure_ascii=False)
+                ))
+            synced_count += 1
+        return {"status": "synced", "count": synced_count}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.patch("/users/{user_id}/contacts-relational/{contact_id}")
 def update_user_relational_contact(user_id: str, contact_id: str, req: RelationalContactUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT * FROM user_contacts_relational WHERE id = %s AND user_id = %s", (contact_id, user_id))
-    cur = cursor.fetchone()
-    if not cur:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Contacto relacional no encontrado")
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM user_contacts_relational WHERE id = %s AND user_id = %s", (contact_id, user_id))
+        cur = cursor.fetchone()
+        if not cur:
+            raise HTTPException(status_code=404, detail="Contacto relacional no encontrado")
 
-    score = req.closeness_score if req.closeness_score is not None else cur["closeness_score"]
-    role = req.relationship_role if req.relationship_role is not None else cur["relationship_role"]
-    phone = req.phone_number if req.phone_number is not None else cur["phone_number"]
-    valence = req.emotional_valence if req.emotional_valence is not None else cur["emotional_valence"]
-    memory = req.contextual_memory if req.contextual_memory is not None else cur["contextual_memory"]
-    existing_linked = parse_json_col(cur.get("linked_conversation_ids"), [])
-    new_linked = req.linked_conversation_ids if req.linked_conversation_ids is not None else existing_linked
+        score = req.closeness_score if req.closeness_score is not None else cur["closeness_score"]
+        role = req.relationship_role if req.relationship_role is not None else cur["relationship_role"]
+        phone = req.phone_number if req.phone_number is not None else cur["phone_number"]
+        valence = req.emotional_valence if req.emotional_valence is not None else cur["emotional_valence"]
+        memory = req.contextual_memory if req.contextual_memory is not None else cur["contextual_memory"]
+        existing_linked = parse_json_col(cur.get("linked_conversation_ids"), [])
+        new_linked = req.linked_conversation_ids if req.linked_conversation_ids is not None else existing_linked
 
-    cursor.execute("""
-        UPDATE user_contacts_relational
-        SET closeness_score = %s, relationship_role = %s, phone_number = %s,
-            emotional_valence = %s, contextual_memory = %s, linked_conversation_ids = %s
-        WHERE id = %s AND user_id = %s
-    """, (score, role, phone, valence, memory, json.dumps(new_linked, ensure_ascii=False), contact_id, user_id))
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "id": contact_id}
+        cursor.execute("""
+            UPDATE user_contacts_relational
+            SET closeness_score = %s, relationship_role = %s, phone_number = %s,
+                emotional_valence = %s, contextual_memory = %s, linked_conversation_ids = %s
+            WHERE id = %s AND user_id = %s
+        """, (score, role, phone, valence, memory, json.dumps(new_linked, ensure_ascii=False), contact_id, user_id))
+        return {"status": "updated", "id": contact_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.get("/users/{user_id}/contacts-relational/{contact_id}/conversations")
 def get_contact_linked_conversations(user_id: str, contact_id: str):
     """Recupera todas las conversaciones completas asociadas a una persona en el servidor."""
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("""
-        SELECT id, contact_name AS contactName, relationship_role AS relationshipRole,
-               closeness_score AS closenessScore, contextual_memory AS contextualMemory,
-               linked_conversation_ids AS linkedConversationIds
-        FROM user_contacts_relational
-        WHERE id = %s AND user_id = %s
-    """, (contact_id, user_id))
-    contact = cursor.fetchone()
-    if not contact:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Contacto no encontrado")
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT id, contact_name AS contactName, relationship_role AS relationshipRole,
+                   closeness_score AS closenessScore, contextual_memory AS contextualMemory,
+                   linked_conversation_ids AS linkedConversationIds
+            FROM user_contacts_relational
+            WHERE id = %s AND user_id = %s
+        """, (contact_id, user_id))
+        contact = cursor.fetchone()
+        if not contact:
+            raise HTTPException(status_code=404, detail="Contacto no encontrado")
 
-    linked_ids = parse_json_col(contact["linkedConversationIds"], [])
-    cursor.execute("""
-        SELECT conversation_id, snippet_mention
-        FROM contact_conversation_mentions
-        WHERE contact_id = %s AND user_id = %s
-    """, (contact_id, user_id))
-    for m in cursor.fetchall():
-        if m["conversation_id"] not in linked_ids:
-            linked_ids.append(m["conversation_id"])
+        linked_ids = parse_json_col(contact["linkedConversationIds"], [])
+        cursor.execute("""
+            SELECT conversation_id, snippet_mention
+            FROM contact_conversation_mentions
+            WHERE contact_id = %s AND user_id = %s
+        """, (contact_id, user_id))
+        for m in cursor.fetchall():
+            if m["conversation_id"] not in linked_ids:
+                linked_ids.append(m["conversation_id"])
 
-    conversations = []
-    if linked_ids:
-        fmt = ",".join(["%s"] * len(linked_ids))
-        cursor.execute(f"""
-            SELECT cfull.id, cfull.duration_seconds AS durationSeconds,
-                   cfull.turns_json AS turnsJson, cfull.full_transcript AS fullTranscript,
-                   cfull.sentiment_trend AS sentimentTrend,
-                   CAST(cfull.created_at AS CHAR) AS createdAt,
-                   cf.compact_summary AS compactSummary, cf.primary_tag AS primaryTag
-            FROM conversations_full cfull
-            LEFT JOIN conversation_fragments cf ON cf.server_conversation_id = cfull.id
-            WHERE cfull.id IN ({fmt}) AND cfull.user_id = %s
-            ORDER BY cfull.created_at DESC
-        """, (*linked_ids, user_id))
-        for r in cursor.fetchall():
-            r["turns"] = parse_json_col(r["turnsJson"], [])
-            conversations.append(r)
+        conversations = []
+        if linked_ids:
+            fmt = ",".join(["%s"] * len(linked_ids))
+            cursor.execute(f"""
+                SELECT cfull.id, cfull.duration_seconds AS durationSeconds,
+                       cfull.turns_json AS turnsJson, cfull.full_transcript AS fullTranscript,
+                       cfull.sentiment_trend AS sentimentTrend,
+                       CAST(cfull.created_at AS CHAR) AS createdAt,
+                       cf.compact_summary AS compactSummary, cf.primary_tag AS primaryTag
+                FROM conversations_full cfull
+                LEFT JOIN conversation_fragments cf ON cf.server_conversation_id = cfull.id
+                WHERE cfull.id IN ({fmt}) AND cfull.user_id = %s
+                ORDER BY cfull.created_at DESC
+            """, (*linked_ids, user_id))
+            for r in cursor.fetchall():
+                r["turns"] = parse_json_col(r["turnsJson"], [])
+                conversations.append(r)
 
-    cursor.close()
-    conn.close()
-    return {
-        "contact": contact,
-        "conversations": conversations,
-        "totalLinked": len(conversations)
-    }
+        return {
+            "contact": contact,
+            "conversations": conversations,
+            "totalLinked": len(conversations)
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -3799,101 +3912,123 @@ def get_contact_linked_conversations(user_id: str, contact_id: str):
 # -----------------------------------------------------------------------------
 @app.get("/users/{user_id}/routines")
 def list_user_routines(user_id: str):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("""
-        SELECT id, routine_name AS routineName, category, time_anchor AS timeAnchor,
-               typical_time_str AS typicalTimeStr, frequency_rule AS frequencyRule,
-               confidence_score AS confidenceScore, notes, is_active AS isActive,
-               CAST(last_observed_at AS CHAR) AS lastObservedAt
-        FROM user_daily_routines
-        WHERE user_id = %s
-        ORDER BY typical_time_str ASC, confidence_score DESC
-    """, (user_id,))
-    routines = []
-    for r in cursor.fetchall():
-        r["isActive"] = bool(r["isActive"])
-        routines.append(r)
-    cursor.close()
-    conn.close()
-    return {"routines": routines}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT id, routine_name AS routineName, category, time_anchor AS timeAnchor,
+                   typical_time_str AS typicalTimeStr, frequency_rule AS frequencyRule,
+                   confidence_score AS confidenceScore, notes, is_active AS isActive,
+                   CAST(last_observed_at AS CHAR) AS lastObservedAt
+            FROM user_daily_routines
+            WHERE user_id = %s
+            ORDER BY typical_time_str ASC, confidence_score DESC
+        """, (user_id,))
+        routines = []
+        for r in cursor.fetchall():
+            r["isActive"] = bool(r["isActive"])
+            routines.append(r)
+        return {"routines": routines}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/routines")
 def create_user_routine(user_id: str, req: DailyRoutineCreateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    routine_id = f"rtn_{uuid.uuid4().hex[:8]}"
-    cursor.execute("""
-        INSERT INTO user_daily_routines (
-            id, user_id, routine_name, category, time_anchor,
-            typical_time_str, frequency_rule, confidence_score, notes, is_active
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1)
-    """, (
-        routine_id, user_id, req.routine_name.strip(), req.category,
-        req.time_anchor, req.typical_time_str, req.frequency_rule,
-        req.confidence_score, req.notes
-    ))
-    cursor.close()
-    conn.close()
-    return {"status": "created", "id": routine_id}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        routine_id = f"rtn_{uuid.uuid4().hex[:8]}"
+        cursor.execute("""
+            INSERT INTO user_daily_routines (
+                id, user_id, routine_name, category, time_anchor,
+                typical_time_str, frequency_rule, confidence_score, notes, is_active
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1)
+        """, (
+            routine_id, user_id, req.routine_name.strip(), req.category,
+            req.time_anchor, req.typical_time_str, req.frequency_rule,
+            req.confidence_score, req.notes
+        ))
+        return {"status": "created", "id": routine_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.patch("/users/{user_id}/routines/{routine_id}")
 def update_user_routine(user_id: str, routine_id: str, req: DailyRoutineUpdateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("SELECT * FROM user_daily_routines WHERE id = %s AND user_id = %s", (routine_id, user_id))
-    cur = cursor.fetchone()
-    if not cur:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Rutina no encontrada")
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM user_daily_routines WHERE id = %s AND user_id = %s", (routine_id, user_id))
+        cur = cursor.fetchone()
+        if not cur:
+            raise HTTPException(status_code=404, detail="Rutina no encontrada")
 
-    conf = req.confidence_score if req.confidence_score is not None else cur["confidence_score"]
-    time_str = req.typical_time_str if req.typical_time_str is not None else cur["typical_time_str"]
-    notes = req.notes if req.notes is not None else cur["notes"]
-    act = (1 if req.is_active else 0) if req.is_active is not None else cur["is_active"]
+        conf = req.confidence_score if req.confidence_score is not None else cur["confidence_score"]
+        time_str = req.typical_time_str if req.typical_time_str is not None else cur["typical_time_str"]
+        notes = req.notes if req.notes is not None else cur["notes"]
+        act = (1 if req.is_active else 0) if req.is_active is not None else cur["is_active"]
 
-    cursor.execute("""
-        UPDATE user_daily_routines
-        SET confidence_score = %s, typical_time_str = %s, notes = %s, is_active = %s
-        WHERE id = %s AND user_id = %s
-    """, (conf, time_str, notes, act, routine_id, user_id))
-    cursor.close()
-    conn.close()
-    return {"status": "updated", "id": routine_id}
+        cursor.execute("""
+            UPDATE user_daily_routines
+            SET confidence_score = %s, typical_time_str = %s, notes = %s, is_active = %s
+            WHERE id = %s AND user_id = %s
+        """, (conf, time_str, notes, act, routine_id, user_id))
+        return {"status": "updated", "id": routine_id}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.get("/users/{user_id}/routines/anomalies")
 def list_user_routine_anomalies(user_id: str):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    cursor.execute("""
-        SELECT a.id, a.routine_id AS routineId, a.anomaly_description AS anomalyDescription,
-               a.severity, a.is_acknowledged AS isAcknowledged,
-               CAST(a.detected_at AS CHAR) AS detectedAt,
-               a.fact_kind AS factKind,
-               CAST(a.expected_start_at AS CHAR) AS expectedStartAt,
-               CAST(a.expected_end_at AS CHAR) AS expectedEndAt,
-               CAST(a.expected_cycle_start_at AS CHAR) AS expectedCycleStartAt,
-               CAST(a.expected_cycle_end_at AS CHAR) AS expectedCycleEndAt,
-               CAST(a.observed_at AS CHAR) AS observedAt,
-               a.overflow_minutes AS overflowMinutes, a.omission_streak AS omissionStreak,
-               r.routine_name AS routineName
-        FROM routine_anomalies a
-        LEFT JOIN user_daily_routines r ON r.id = a.routine_id
-        WHERE a.user_id = %s
-        ORDER BY a.detected_at DESC
-        LIMIT 20
-    """, (user_id,))
-    anomalies = []
-    for row in cursor.fetchall():
-        row["isAcknowledged"] = bool(row["isAcknowledged"])
-        anomalies.append(row)
-    cursor.close()
-    conn.close()
-    return {"anomalies": anomalies}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT a.id, a.routine_id AS routineId, a.anomaly_description AS anomalyDescription,
+                   a.severity, a.is_acknowledged AS isAcknowledged,
+                   CAST(a.detected_at AS CHAR) AS detectedAt,
+                   a.fact_kind AS factKind,
+                   CAST(a.expected_start_at AS CHAR) AS expectedStartAt,
+                   CAST(a.expected_end_at AS CHAR) AS expectedEndAt,
+                   CAST(a.expected_cycle_start_at AS CHAR) AS expectedCycleStartAt,
+                   CAST(a.expected_cycle_end_at AS CHAR) AS expectedCycleEndAt,
+                   CAST(a.observed_at AS CHAR) AS observedAt,
+                   a.overflow_minutes AS overflowMinutes, a.omission_streak AS omissionStreak,
+                   r.routine_name AS routineName
+            FROM routine_anomalies a
+            LEFT JOIN user_daily_routines r ON r.id = a.routine_id
+            WHERE a.user_id = %s
+            ORDER BY a.detected_at DESC
+            LIMIT 20
+        """, (user_id,))
+        anomalies = []
+        for row in cursor.fetchall():
+            row["isAcknowledged"] = bool(row["isAcknowledged"])
+            anomalies.append(row)
+        return {"anomalies": anomalies}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -4096,9 +4231,11 @@ INSTRUCCIONES CLAVE:
 # -----------------------------------------------------------------------------
 @app.post("/users/{user_id}/conversations/analyze-and-consolidate")
 def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeAndConsolidateRequest):
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
         user = cursor.fetchone()
         if not user:
@@ -4514,8 +4651,10 @@ def analyze_and_consolidate_conversation(user_id: str, req: ConversationAnalyzeA
             "tastesAdded": tastes_added
         }
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -4916,9 +5055,11 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
     Las claves legacy (`relevantExcerpts`, `foundEntities`, `synthesizedContext`,
     `conversationsSearched`) conservan nombre y tipo: el cliente Android no se rompe.
     """
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
         raw_query = req.query.strip()
         query_lower = raw_query.lower()
 
@@ -5120,8 +5261,10 @@ def recall_context_graph_rag(user_id: str, req: RecallContextRequest):
             },
         }
     finally:
-        cursor.close()
-        conn.close()
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -5136,121 +5279,127 @@ def identify_contact_and_catalog(user_id: str, req: IdentifyContactRequest):
     3. Si no existe: cataloga automáticamente a la persona en knowledge_nodes para que forme parte del grafo.
     4. Devuelve contexto conversacional enriquecido para que el agente NUNCA dé respuestas genéricas.
     """
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    caller_name = (req.caller_name or "").strip()
-    phone_number = (req.phone_number or "").strip()
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        caller_name = (req.caller_name or "").strip()
+        phone_number = (req.phone_number or "").strip()
 
-    matched_contact = None
-    recent_mentions = []
+        matched_contact = None
+        recent_mentions = []
 
-    # 1. Buscar en contactos relacionales
-    if caller_name or phone_number:
-        conditions = []
-        params = [user_id]
-        if caller_name:
-            conditions.append("(LOWER(contact_name) LIKE %s OR LOWER(relationship_role) LIKE %s)")
-            params.extend([f"%{caller_name.lower()}%", f"%{caller_name.lower()}%"])
-        if phone_number and len(phone_number) >= 4:
-            clean_phone = re.sub(r"[^\d+]", "", phone_number)
-            conditions.append("phone_number LIKE %s")
-            params.append(f"%{clean_phone}%")
+        # 1. Buscar en contactos relacionales
+        if caller_name or phone_number:
+            conditions = []
+            params = [user_id]
+            if caller_name:
+                conditions.append("(LOWER(contact_name) LIKE %s OR LOWER(relationship_role) LIKE %s)")
+                params.extend([f"%{caller_name.lower()}%", f"%{caller_name.lower()}%"])
+            if phone_number and len(phone_number) >= 4:
+                clean_phone = re.sub(r"[^\d+]", "", phone_number)
+                conditions.append("phone_number LIKE %s")
+                params.append(f"%{clean_phone}%")
 
-        if conditions:
+            if conditions:
+                cursor.execute(f"""
+                    SELECT id, contact_name, relationship_role, phone_number, contextual_memory, closeness_score
+                    FROM user_contacts_relational
+                    WHERE user_id = %s AND ({" OR ".join(conditions)})
+                    LIMIT 1
+                """, params)
+                matched_contact = cursor.fetchone()
+
+        # 2. Si no encontró en user_contacts_relational, buscar en knowledge_nodes
+        if not matched_contact and (caller_name or phone_number):
+            c_clause = "user_id = %s AND entity_type IN ('person', 'family', 'doctor', 'friend')"
+            c_params = [user_id]
+            if caller_name:
+                c_clause += " AND LOWER(name) LIKE %s"
+                c_params.append(f"%{caller_name.lower()}%")
             cursor.execute(f"""
-                SELECT id, contact_name, relationship_role, phone_number, contextual_memory, closeness_score
-                FROM user_contacts_relational
-                WHERE user_id = %s AND ({" OR ".join(conditions)})
+                SELECT id, name, entity_type, metadata_json, mention_count
+                FROM knowledge_nodes
+                WHERE {c_clause}
                 LIMIT 1
-            """, params)
-            matched_contact = cursor.fetchone()
+            """, c_params)
+            knode = cursor.fetchone()
+            if knode:
+                meta = parse_json_col(knode.get("metadata_json"), {})
+                raw_closeness = meta.get("closeness_score", meta.get("closeness", 0.5))
+                try:
+                    node_closeness = float(raw_closeness)
+                except (TypeError, ValueError):
+                    node_closeness = 0.5
+                matched_contact = {
+                    "id": knode["id"],
+                    "contact_name": knode["name"],
+                    "relationship_role": meta.get("role", "Conocido"),
+                    "phone_number": meta.get("phone", phone_number),
+                    "contextual_memory": meta.get("notes", ""),
+                    "closeness_score": node_closeness
+                }
 
-    # 2. Si no encontró en user_contacts_relational, buscar en knowledge_nodes
-    if not matched_contact and (caller_name or phone_number):
-        c_clause = "user_id = %s AND entity_type IN ('person', 'family', 'doctor', 'friend')"
-        c_params = [user_id]
-        if caller_name:
-            c_clause += " AND LOWER(name) LIKE %s"
-            c_params.append(f"%{caller_name.lower()}%")
-        cursor.execute(f"""
-            SELECT id, name, entity_type, metadata_json, mention_count
-            FROM knowledge_nodes
-            WHERE {c_clause}
-            LIMIT 1
-        """, c_params)
-        knode = cursor.fetchone()
-        if knode:
-            meta = parse_json_col(knode.get("metadata_json"), {})
-            raw_closeness = meta.get("closeness_score", meta.get("closeness", 0.5))
-            try:
-                node_closeness = float(raw_closeness)
-            except (TypeError, ValueError):
-                node_closeness = 0.5
-            matched_contact = {
-                "id": knode["id"],
-                "contact_name": knode["name"],
-                "relationship_role": meta.get("role", "Conocido"),
-                "phone_number": meta.get("phone", phone_number),
-                "contextual_memory": meta.get("notes", ""),
-                "closeness_score": node_closeness
-            }
-
-    # 3. Buscar menciones recientes en charlas
-    if matched_contact:
-        c_id = matched_contact["id"]
-        cursor.execute("""
-            SELECT snippet_text, mentioned_at
-            FROM knowledge_node_mentions
-            WHERE node_id = %s
-            ORDER BY mentioned_at DESC
-            LIMIT 2
-        """, (c_id,))
-        k_mentions = cursor.fetchall()
-        for km in k_mentions:
-            recent_mentions.append(km["snippet_text"])
-
-        if not recent_mentions:
+        # 3. Buscar menciones recientes en charlas
+        if matched_contact:
+            c_id = matched_contact["id"]
             cursor.execute("""
-                SELECT snippet_mention, mentioned_at
-                FROM contact_conversation_mentions
-                WHERE contact_id = %s
+                SELECT snippet_text, mentioned_at
+                FROM knowledge_node_mentions
+                WHERE node_id = %s
                 ORDER BY mentioned_at DESC
                 LIMIT 2
             """, (c_id,))
-            for cm in cursor.fetchall():
-                if cm.get("snippet_mention"):
-                    recent_mentions.append(cm["snippet_mention"])
+            k_mentions = cursor.fetchall()
+            for km in k_mentions:
+                recent_mentions.append(km["snippet_text"])
 
-    # 4. Si el contacto es nuevo pero tiene un nombre legible, catalogarlo en el grafo
-    is_known = matched_contact is not None
-    final_name = matched_contact["contact_name"] if matched_contact else (caller_name if caller_name else (f"Número {phone_number}" if phone_number else "Desconocido"))
-    final_role = matched_contact["relationship_role"] if matched_contact else "Contacto telefónico"
-    final_notes = matched_contact.get("contextual_memory", "") if matched_contact else ""
+            if not recent_mentions:
+                cursor.execute("""
+                    SELECT snippet_mention, mentioned_at
+                    FROM contact_conversation_mentions
+                    WHERE contact_id = %s
+                    ORDER BY mentioned_at DESC
+                    LIMIT 2
+                """, (c_id,))
+                for cm in cursor.fetchall():
+                    if cm.get("snippet_mention"):
+                        recent_mentions.append(cm["snippet_mention"])
 
-    if not is_known and caller_name and caller_name.lower() not in ["desconocido", "privado", "spam", "llamada", "la llamada"]:
-        meta_json = json.dumps({"phone": phone_number, "role": "Contacto catalogado", "cataloged_via": "telephony"})
-        new_node_id = upsert_knowledge_node(cursor, user_id, caller_name, "person", meta_json)
-        final_role = "Contacto nuevo catalogado"
+        # 4. Si el contacto es nuevo pero tiene un nombre legible, catalogarlo en el grafo
+        is_known = matched_contact is not None
+        final_name = matched_contact["contact_name"] if matched_contact else (caller_name if caller_name else (f"Número {phone_number}" if phone_number else "Desconocido"))
+        final_role = matched_contact["relationship_role"] if matched_contact else "Contacto telefónico"
+        final_notes = matched_contact.get("contextual_memory", "") if matched_contact else ""
 
-    recent_summary = " | ".join(recent_mentions) if recent_mentions else (final_notes or "Sin charlas previas registradas")
+        if not is_known and caller_name and caller_name.lower() not in ["desconocido", "privado", "spam", "llamada", "la llamada"]:
+            meta_json = json.dumps({"phone": phone_number, "role": "Contacto catalogado", "cataloged_via": "telephony"})
+            new_node_id = upsert_knowledge_node(cursor, user_id, caller_name, "person", meta_json)
+            final_role = "Contacto nuevo catalogado"
 
-    # Sugerencias conversacionales empáticas para evitar frases robóticas
-    greeting_hint = f"Llama {final_name} ({final_role})." if is_known else f"Llama {final_name}."
-    followup_hint = f"Preguntar si desea anotar un recado o recordatorio sobre lo hablado con {final_name}."
+        recent_summary = " | ".join(recent_mentions) if recent_mentions else (final_notes or "Sin charlas previas registradas")
 
-    cursor.close()
-    conn.close()
+        # Sugerencias conversacionales empáticas para evitar frases robóticas
+        greeting_hint = f"Llama {final_name} ({final_role})." if is_known else f"Llama {final_name}."
+        followup_hint = f"Preguntar si desea anotar un recado o recordatorio sobre lo hablado con {final_name}."
 
-    return {
-        "isKnown": is_known,
-        "contactName": final_name,
-        "relationshipRole": final_role,
-        "phoneNumber": phone_number or (matched_contact.get("phone_number") if matched_contact else ""),
-        "contextualNotes": final_notes,
-        "recentTopics": recent_summary,
-        "suggestedGreeting": greeting_hint,
-        "suggestedFollowup": followup_hint
-    }
+
+        return {
+            "isKnown": is_known,
+            "contactName": final_name,
+            "relationshipRole": final_role,
+            "phoneNumber": phone_number or (matched_contact.get("phone_number") if matched_contact else ""),
+            "contextualNotes": final_notes,
+            "recentTopics": recent_summary,
+            "suggestedGreeting": greeting_hint,
+            "suggestedFollowup": followup_hint
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/users/{user_id}/telephony/log-call-event")
@@ -5258,31 +5407,37 @@ def log_telephony_event(user_id: str, req: LogCallEventRequest):
     """
     Registra un evento de llamada (answer, hangup, incoming, dialed, missed) y lo vincula al grafo.
     """
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    event_id = f"call_{uuid.uuid4().hex[:12]}"
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        event_id = f"call_{uuid.uuid4().hex[:12]}"
 
-    cursor.execute("""
-        INSERT INTO call_history_log (id, user_id, action, caller_name, phone_number, duration_seconds, notes)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-    """, (event_id, user_id, req.action, req.caller_name, req.phone_number, req.duration_seconds, req.notes))
+        cursor.execute("""
+            INSERT INTO call_history_log (id, user_id, action, caller_name, phone_number, duration_seconds, notes)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (event_id, user_id, req.action, req.caller_name, req.phone_number, req.duration_seconds, req.notes))
 
-    # Actualizar o incrementar menciones en knowledge_nodes si existe la persona
-    cursor.execute("""
-        UPDATE knowledge_nodes
-        SET mention_count = mention_count + 1
-        WHERE user_id = %s AND LOWER(name) = LOWER(%s)
-    """, (user_id, req.caller_name))
+        # Actualizar o incrementar menciones en knowledge_nodes si existe la persona
+        cursor.execute("""
+            UPDATE knowledge_nodes
+            SET mention_count = mention_count + 1
+            WHERE user_id = %s AND LOWER(name) = LOWER(%s)
+        """, (user_id, req.caller_name))
 
-    cursor.close()
-    conn.close()
 
-    return {
-        "status": "logged",
-        "eventId": event_id,
-        "action": req.action,
-        "callerName": req.caller_name
-    }
+        return {
+            "status": "logged",
+            "eventId": event_id,
+            "action": req.action,
+            "callerName": req.caller_name
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -5295,69 +5450,75 @@ def get_navigation_contextual_intent(user_id: str, req: NavigationContextRequest
     cruzándola con el perfil, recetas médicas, gustos y hábitos del usuario para prevenir
     respuestas genéricas y ofrecer sugerencias proactivas.
     """
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
-    dest_lower = req.destination.lower()
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        dest_lower = req.destination.lower()
 
-    purpose_type = "general"
-    contextual_notes = []
-    recommendations = []
-    safety_alerts = None
+        purpose_type = "general"
+        contextual_notes = []
+        recommendations = []
+        safety_alerts = None
 
-    # 1. Caso Salud / Farmacia / Médico
-    if any(k in dest_lower for k in ["farmacia", "ahumada", "cruz verde", "salcobrand", "doctor", "doctora", "médico", "medico", "hospital", "cesfam", "clínica", "clinica"]):
-        purpose_type = "health"
-        cursor.execute("""
-            SELECT title, detail FROM memories
-            WHERE user_id = %s AND (LOWER(title) LIKE '%receta%' OR LOWER(title) LIKE '%doctor%' OR LOWER(detail) LIKE '%remedio%' OR LOWER(detail) LIKE '%pastilla%')
-            ORDER BY created_at DESC LIMIT 2
-        """, (user_id,))
-        for m in cursor.fetchall():
-            contextual_notes.append(f"Nota médica previa: {m['title']} - {m['detail']}")
+        # 1. Caso Salud / Farmacia / Médico
+        if any(k in dest_lower for k in ["farmacia", "ahumada", "cruz verde", "salcobrand", "doctor", "doctora", "médico", "medico", "hospital", "cesfam", "clínica", "clinica"]):
+            purpose_type = "health"
+            cursor.execute("""
+                SELECT title, detail FROM memories
+                WHERE user_id = %s AND (LOWER(title) LIKE '%receta%' OR LOWER(title) LIKE '%doctor%' OR LOWER(detail) LIKE '%remedio%' OR LOWER(detail) LIKE '%pastilla%')
+                ORDER BY created_at DESC LIMIT 2
+            """, (user_id,))
+            for m in cursor.fetchall():
+                contextual_notes.append(f"Nota médica previa: {m['title']} - {m['detail']}")
 
-        cursor.execute("""
-            SELECT title, time_str, spoken_text FROM reminders_and_events
-            WHERE user_id = %s AND category = 'medication' AND is_completed = 0
-            LIMIT 2
-        """, (user_id,))
-        for r in cursor.fetchall():
-            contextual_notes.append(f"Medicamento pendiente: {r['title']} ({r['time_str']})")
+            cursor.execute("""
+                SELECT title, time_str, spoken_text FROM reminders_and_events
+                WHERE user_id = %s AND category = 'medication' AND is_completed = 0
+                LIMIT 2
+            """, (user_id,))
+            for r in cursor.fetchall():
+                contextual_notes.append(f"Medicamento pendiente: {r['title']} ({r['time_str']})")
 
-        recommendations.append("Llevar la cédula de identidad y la receta médica si va a retirar medicamentos.")
-        recommendations.append("Verificar si el establecimiento cuenta con atención preferencial.")
+            recommendations.append("Llevar la cédula de identidad y la receta médica si va a retirar medicamentos.")
+            recommendations.append("Verificar si el establecimiento cuenta con atención preferencial.")
 
-    # 2. Caso Comida / Restaurante / Cafetería
-    elif any(k in dest_lower for k in ["restaurante", "restaurant", "almuerzo", "café", "cafe", "pastas", "comida", "panaderia", "panadería"]):
-        purpose_type = "food"
-        cursor.execute("SELECT name, category FROM tastes WHERE user_id = %s AND is_active = 1 LIMIT 4", (user_id,))
-        tastes = [f"{t['name']} ({t['category']})" for t in cursor.fetchall()]
-        if tastes:
-            contextual_notes.append(f"Gustos favoritos del usuario: {', '.join(tastes)}")
-            recommendations.append(f"Basado en sus preferencias por {tastes[0]}, es una muy buena elección.")
+        # 2. Caso Comida / Restaurante / Cafetería
+        elif any(k in dest_lower for k in ["restaurante", "restaurant", "almuerzo", "café", "cafe", "pastas", "comida", "panaderia", "panadería"]):
+            purpose_type = "food"
+            cursor.execute("SELECT name, category FROM tastes WHERE user_id = %s AND is_active = 1 LIMIT 4", (user_id,))
+            tastes = [f"{t['name']} ({t['category']})" for t in cursor.fetchall()]
+            if tastes:
+                contextual_notes.append(f"Gustos favoritos del usuario: {', '.join(tastes)}")
+                recommendations.append(f"Basado en sus preferencias por {tastes[0]}, es una muy buena elección.")
 
-        cursor.execute("""
-            SELECT name, metadata_json FROM knowledge_nodes
-            WHERE user_id = %s AND entity_type = 'place'
-            ORDER BY mention_count DESC LIMIT 2
-        """, (user_id,))
-        for p in cursor.fetchall():
-            contextual_notes.append(f"Lugar previo recurrente: {p['name']}")
+            cursor.execute("""
+                SELECT name, metadata_json FROM knowledge_nodes
+                WHERE user_id = %s AND entity_type = 'place'
+                ORDER BY mention_count DESC LIMIT 2
+            """, (user_id,))
+            for p in cursor.fetchall():
+                contextual_notes.append(f"Lugar previo recurrente: {p['name']}")
 
-    # 3. Caso Supermercado / Compras
-    elif any(k in dest_lower for k in ["supermercado", "lider", "jumbo", "unimarc", "santa isabel", "oxxo", "minimarket"]):
-        purpose_type = "shopping"
-        recommendations.append("Llevar bolsa reutilizable para mayor comodidad.")
+        # 3. Caso Supermercado / Compras
+        elif any(k in dest_lower for k in ["supermercado", "lider", "jumbo", "unimarc", "santa isabel", "oxxo", "minimarket"]):
+            purpose_type = "shopping"
+            recommendations.append("Llevar bolsa reutilizable para mayor comodidad.")
 
-    cursor.close()
-    conn.close()
 
-    return {
-        "destination": req.destination,
-        "purposeType": purpose_type,
-        "contextualNotes": contextual_notes,
-        "proactiveRecommendations": recommendations,
-        "safetyAlerts": safety_alerts
-    }
+        return {
+            "destination": req.destination,
+            "purposeType": purpose_type,
+            "contextualNotes": contextual_notes,
+            "proactiveRecommendations": recommendations,
+            "safetyAlerts": safety_alerts
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -5370,111 +5531,115 @@ def get_fifo_friends_recommendations(user_id: str):
     Utiliza los interest_tags y gustos de cada usuario para calcular compatibilidad,
     sugerir temas de conversación cálidos y mostrar publicaciones afines.
     """
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
 
-    # 1. Obtener perfil, gustos y tags de interés del usuario actual
-    cursor.execute("""
-        SELECT u.id, u.full_name, p.bio_ai, p.interest_tags
-        FROM users u
-        LEFT JOIN user_profiles p ON p.user_id = u.id
-        WHERE u.id = %s
-    """, (user_id,))
-    current_u = cursor.fetchone()
-    if not current_u:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        # 1. Obtener perfil, gustos y tags de interés del usuario actual
+        cursor.execute("""
+            SELECT u.id, u.full_name, p.bio_ai, p.interest_tags
+            FROM users u
+            LEFT JOIN user_profiles p ON p.user_id = u.id
+            WHERE u.id = %s
+        """, (user_id,))
+        current_u = cursor.fetchone()
+        if not current_u:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
 
-    cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (user_id,))
-    user_tastes = [r["name"] for r in cursor.fetchall()]
-    user_interest_tags = parse_json_col(current_u.get("interest_tags"), [])
-    user_all_tags = list(dict.fromkeys(user_interest_tags + user_tastes))
-    user_tags_lower = {t.lower().strip() for t in user_all_tags}
+        cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (user_id,))
+        user_tastes = [r["name"] for r in cursor.fetchall()]
+        user_interest_tags = parse_json_col(current_u.get("interest_tags"), [])
+        user_all_tags = list(dict.fromkeys(user_interest_tags + user_tastes))
+        user_tags_lower = {t.lower().strip() for t in user_all_tags}
 
-    # 2. Consultar otros miembros de la comunidad Fifo Amigos
-    cursor.execute("""
-        SELECT u.id, u.full_name, u.estimated_age AS age, u.short_quote AS quote,
-               u.avatar_bg_hex AS avatarBgHex, p.bio_ai, p.interest_tags,
-               uf.status AS friendshipStatus
-        FROM users u
-        LEFT JOIN user_profiles p ON p.user_id = u.id
-        LEFT JOIN user_friendships uf ON uf.user_id = %s AND uf.friend_user_id = u.id
-        WHERE u.id != %s
-        ORDER BY u.id ASC
-    """, (user_id, user_id))
-    candidates = cursor.fetchall()
+        # 2. Consultar otros miembros de la comunidad Fifo Amigos
+        cursor.execute("""
+            SELECT u.id, u.full_name, u.estimated_age AS age, u.short_quote AS quote,
+                   u.avatar_bg_hex AS avatarBgHex, p.bio_ai, p.interest_tags,
+                   uf.status AS friendshipStatus
+            FROM users u
+            LEFT JOIN user_profiles p ON p.user_id = u.id
+            LEFT JOIN user_friendships uf ON uf.user_id = %s AND uf.friend_user_id = u.id
+            WHERE u.id != %s
+            ORDER BY u.id ASC
+        """, (user_id, user_id))
+        candidates = cursor.fetchall()
 
-    recommendations = []
-    for cand in candidates:
-        cand_id = cand["id"]
-        cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (cand_id,))
-        cand_tastes = [r["name"] for r in cursor.fetchall()]
-        cand_interest_tags = parse_json_col(cand.get("interest_tags"), [])
-        cand_all_tags = list(dict.fromkeys(cand_interest_tags + cand_tastes))
+        recommendations = []
+        for cand in candidates:
+            cand_id = cand["id"]
+            cursor.execute("SELECT name FROM tastes WHERE user_id = %s AND is_active = 1", (cand_id,))
+            cand_tastes = [r["name"] for r in cursor.fetchall()]
+            cand_interest_tags = parse_json_col(cand.get("interest_tags"), [])
+            cand_all_tags = list(dict.fromkeys(cand_interest_tags + cand_tastes))
 
-        # Encontrar tags compartidos y afinidad
-        shared = []
-        for t in cand_all_tags:
-            t_low = t.lower().strip()
-            if t_low in user_tags_lower or any(ut in t_low or t_low in ut for ut in user_tags_lower):
-                shared.append(t)
+            # Encontrar tags compartidos y afinidad
+            shared = []
+            for t in cand_all_tags:
+                t_low = t.lower().strip()
+                if t_low in user_tags_lower or any(ut in t_low or t_low in ut for ut in user_tags_lower):
+                    shared.append(t)
 
-        shared_unique = list(dict.fromkeys(shared))
-        total_unique_tags = max(1, len(user_tags_lower.union({t.lower().strip() for t in cand_all_tags})))
-        raw_affinity = (len(shared_unique) / float(total_unique_tags)) * 1.8
-        affinity_score = min(0.99, max(0.40, round(raw_affinity, 2))) if shared_unique else 0.35
+            shared_unique = list(dict.fromkeys(shared))
+            total_unique_tags = max(1, len(user_tags_lower.union({t.lower().strip() for t in cand_all_tags})))
+            raw_affinity = (len(shared_unique) / float(total_unique_tags)) * 1.8
+            affinity_score = min(0.99, max(0.40, round(raw_affinity, 2))) if shared_unique else 0.35
 
-        # Generar tema de conversación sugerido
-        if shared_unique:
-            shared_str = " y ".join(shared_unique[:2])
-            suggested_topic = f"Ambos comparten gran interés en {shared_str}. ¡Podrían conversar sobre sus experiencias y recomendaciones!"
-        else:
-            suggested_topic = f"Ambos forman parte de la comunidad Fifo Amigos en Santiago y disfrutan de momentos de tranquilidad."
+            # Generar tema de conversación sugerido
+            if shared_unique:
+                shared_str = " y ".join(shared_unique[:2])
+                suggested_topic = f"Ambos comparten gran interés en {shared_str}. ¡Podrían conversar sobre sus experiencias y recomendaciones!"
+            else:
+                suggested_topic = f"Ambos forman parte de la comunidad Fifo Amigos en Santiago y disfrutan de momentos de tranquilidad."
 
-        recommendations.append({
-            "friendId": cand_id,
-            "fullName": cand["full_name"],
-            "age": cand["age"] or 70,
-            "quote": cand["quote"] or "Disfrutando de la comunidad",
-            "avatarBgHex": cand["avatarBgHex"] or 4293963402,
-            "bioAi": cand["bio_ai"] or "",
-            "sharedTags": shared_unique,
-            "candTags": cand_all_tags[:6],
-            "affinityScore": affinity_score,
-            "suggestedTopic": suggested_topic,
-            "friendshipStatus": cand["friendshipStatus"] or "suggested"
-        })
+            recommendations.append({
+                "friendId": cand_id,
+                "fullName": cand["full_name"],
+                "age": cand["age"] or 70,
+                "quote": cand["quote"] or "Disfrutando de la comunidad",
+                "avatarBgHex": cand["avatarBgHex"] or 4293963402,
+                "bioAi": cand["bio_ai"] or "",
+                "sharedTags": shared_unique,
+                "candTags": cand_all_tags[:6],
+                "affinityScore": affinity_score,
+                "suggestedTopic": suggested_topic,
+                "friendshipStatus": cand["friendshipStatus"] or "suggested"
+            })
 
-    recommendations.sort(key=lambda x: (len(x["sharedTags"]) > 0, x["affinityScore"]), reverse=True)
+        recommendations.sort(key=lambda x: (len(x["sharedTags"]) > 0, x["affinityScore"]), reverse=True)
 
-    # 3. Publicaciones recomendadas basadas en los tags
-    cursor.execute("""
-        SELECT id, user_id, author_name AS author, author_age AS age, relation_label AS relation,
-               category, time_ago_label AS timeAgo, content, likes_count AS likes,
-               comments_count AS commentsCount, accent_color_hex AS accentColorHex
-        FROM social_posts
-        ORDER BY created_at DESC
-        LIMIT 10
-    """)
-    all_posts = cursor.fetchall()
-    recommended_posts = []
-    for post in all_posts:
-        p_cat = (post.get("category") or "").lower()
-        p_content = (post.get("content") or "").lower()
-        matches_tag = any(t in p_cat or t in p_content for t in user_tags_lower)
-        if matches_tag or len(recommended_posts) < 3:
-            recommended_posts.append(post)
+        # 3. Publicaciones recomendadas basadas en los tags
+        cursor.execute("""
+            SELECT id, user_id, author_name AS author, author_age AS age, relation_label AS relation,
+                   category, time_ago_label AS timeAgo, content, likes_count AS likes,
+                   comments_count AS commentsCount, accent_color_hex AS accentColorHex
+            FROM social_posts
+            ORDER BY created_at DESC
+            LIMIT 10
+        """)
+        all_posts = cursor.fetchall()
+        recommended_posts = []
+        for post in all_posts:
+            p_cat = (post.get("category") or "").lower()
+            p_content = (post.get("content") or "").lower()
+            matches_tag = any(t in p_cat or t in p_content for t in user_tags_lower)
+            if matches_tag or len(recommended_posts) < 3:
+                recommended_posts.append(post)
 
-    cursor.close()
-    conn.close()
 
-    return {
-        "userId": user_id,
-        "userInterestTags": user_all_tags,
-        "recommendedFriends": recommendations,
-        "recommendedPosts": recommended_posts
-    }
+        return {
+            "userId": user_id,
+            "userInterestTags": user_all_tags,
+            "recommendedFriends": recommendations,
+            "recommendedPosts": recommended_posts
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # ==============================================================================
@@ -5501,137 +5666,167 @@ class CommunityActivityPayload(BaseModel):
 @app.get("/activities")
 def list_activities(user_id: Optional[str] = None):
     """Retorna las actividades comunitarias registradas con estado de inscripción reactivo."""
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
 
-    cursor.execute("""
-        SELECT a.id, a.title, a.description, a.spots_label, a.spots_max, a.spots_taken,
-               a.date_label, a.location_name, a.distance_label, a.icon_category,
-               a.organizer_id, a.organizer_name, a.organizer_type, a.target_tastes,
-               a.created_at,
-               (SELECT COUNT(*) FROM activity_participants ap WHERE ap.activity_id = a.id AND ap.user_id = %s AND ap.status = 'joined') AS is_user_joined,
-               (SELECT COUNT(*) FROM activity_participants ap WHERE ap.activity_id = a.id AND ap.status = 'joined') AS real_joined_count
-        FROM community_activities a
-        ORDER BY a.created_at DESC
-    """, (user_id or "",))
+        cursor.execute("""
+            SELECT a.id, a.title, a.description, a.spots_label, a.spots_max, a.spots_taken,
+                   a.date_label, a.location_name, a.distance_label, a.icon_category,
+                   a.organizer_id, a.organizer_name, a.organizer_type, a.target_tastes,
+                   a.created_at,
+                   (SELECT COUNT(*) FROM activity_participants ap WHERE ap.activity_id = a.id AND ap.user_id = %s AND ap.status = 'joined') AS is_user_joined,
+                   (SELECT COUNT(*) FROM activity_participants ap WHERE ap.activity_id = a.id AND ap.status = 'joined') AS real_joined_count
+            FROM community_activities a
+            ORDER BY a.created_at DESC
+        """, (user_id or "",))
 
-    rows = cursor.fetchall()
-    activities = []
-    for r in rows:
-        target_tastes = parse_json_col(r.get("target_tastes"), [])
-        real_joined = r.get("real_joined_count") or 0
-        base_taken = r.get("spots_taken") or 0
-        total_taken = max(real_joined, base_taken)
-        max_spots = r.get("spots_max") or 10
-        remaining = max(0, max_spots - total_taken)
+        rows = cursor.fetchall()
+        activities = []
+        for r in rows:
+            target_tastes = parse_json_col(r.get("target_tastes"), [])
+            real_joined = r.get("real_joined_count") or 0
+            base_taken = r.get("spots_taken") or 0
+            total_taken = max(real_joined, base_taken)
+            max_spots = r.get("spots_max") or 10
+            remaining = max(0, max_spots - total_taken)
 
-        activities.append({
-            "id": r["id"],
-            "title": r["title"],
-            "description": r["description"],
-            "spotsLabel": f"Quedan {remaining} cupos" if remaining > 0 else "Cupos completos",
-            "spotsMax": max_spots,
-            "spotsTaken": total_taken,
-            "spotsRemaining": remaining,
-            "dateLabel": r["date_label"],
-            "locationName": r["location_name"],
-            "distanceLabel": r["distance_label"] or "Cerca de tu sector",
-            "iconCategory": r["icon_category"] or "nature",
-            "organizerId": r["organizer_id"],
-            "organizerName": r["organizer_name"],
-            "organizerType": r["organizer_type"],
-            "targetTastes": target_tastes,
-            "isJoined": (r.get("is_user_joined") or 0) > 0,
-            "createdAt": str(r["created_at"])
-        })
+            activities.append({
+                "id": r["id"],
+                "title": r["title"],
+                "description": r["description"],
+                "spotsLabel": f"Quedan {remaining} cupos" if remaining > 0 else "Cupos completos",
+                "spotsMax": max_spots,
+                "spotsTaken": total_taken,
+                "spotsRemaining": remaining,
+                "dateLabel": r["date_label"],
+                "locationName": r["location_name"],
+                "distanceLabel": r["distance_label"] or "Cerca de tu sector",
+                "iconCategory": r["icon_category"] or "nature",
+                "organizerId": r["organizer_id"],
+                "organizerName": r["organizer_name"],
+                "organizerType": r["organizer_type"],
+                "targetTastes": target_tastes,
+                "isJoined": (r.get("is_user_joined") or 0) > 0,
+                "createdAt": str(r["created_at"])
+            })
 
-    cursor.close()
-    conn.close()
-    return activities
+        return activities
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/activities")
 def create_activity(payload: CommunityActivityPayload):
     """Crea una nueva actividad comunitaria y auto-inscribe al organizador."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
 
-    act_id = payload.id or ("act_" + str(uuid.uuid4())[:8])
-    cursor.execute("""
-        INSERT INTO community_activities (
-            id, title, description, spots_label, spots_max, spots_taken,
-            date_label, location_name, distance_label, icon_category,
-            organizer_id, organizer_name, organizer_type, target_tastes
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-            title = VALUES(title),
-            description = VALUES(description),
-            spots_max = VALUES(spots_max),
-            date_label = VALUES(date_label),
-            location_name = VALUES(location_name),
-            target_tastes = VALUES(target_tastes)
-    """, (
-        act_id, payload.title, payload.description, payload.spots_label,
-        payload.spots_max, 1, payload.date_label, payload.location_name,
-        payload.distance_label, payload.icon_category, payload.organizer_id,
-        payload.organizer_name, payload.organizer_type, json.dumps(payload.target_tastes, ensure_ascii=False)
-    ))
+        act_id = payload.id or ("act_" + str(uuid.uuid4())[:8])
+        cursor.execute("""
+            INSERT INTO community_activities (
+                id, title, description, spots_label, spots_max, spots_taken,
+                date_label, location_name, distance_label, icon_category,
+                organizer_id, organizer_name, organizer_type, target_tastes
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                title = VALUES(title),
+                description = VALUES(description),
+                spots_max = VALUES(spots_max),
+                date_label = VALUES(date_label),
+                location_name = VALUES(location_name),
+                target_tastes = VALUES(target_tastes)
+        """, (
+            act_id, payload.title, payload.description, payload.spots_label,
+            payload.spots_max, 1, payload.date_label, payload.location_name,
+            payload.distance_label, payload.icon_category, payload.organizer_id,
+            payload.organizer_name, payload.organizer_type, json.dumps(payload.target_tastes, ensure_ascii=False)
+        ))
 
-    # Auto-inscribir al organizador
-    part_id = "part_" + str(uuid.uuid4())[:8]
-    cursor.execute("""
-        INSERT INTO activity_participants (id, activity_id, user_id, status)
-        VALUES (%s, %s, %s, 'joined')
-        ON DUPLICATE KEY UPDATE status = 'joined'
-    """, (part_id, act_id, payload.organizer_id))
+        # Auto-inscribir al organizador
+        part_id = "part_" + str(uuid.uuid4())[:8]
+        cursor.execute("""
+            INSERT INTO activity_participants (id, activity_id, user_id, status)
+            VALUES (%s, %s, %s, 'joined')
+            ON DUPLICATE KEY UPDATE status = 'joined'
+        """, (part_id, act_id, payload.organizer_id))
 
-    cursor.close()
-    conn.close()
-    return {"status": "success", "activityId": act_id, "message": "Actividad comunitaria creada con éxito"}
+        return {"status": "success", "activityId": act_id, "message": "Actividad comunitaria creada con éxito"}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/activities/{activity_id}/join")
 def join_activity(activity_id: str, user_id: str = Query(...)):
     """Inscribe a un usuario en una actividad comunitaria."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
 
-    part_id = "part_" + str(uuid.uuid4())[:8]
-    cursor.execute("""
-        INSERT INTO activity_participants (id, activity_id, user_id, status)
-        VALUES (%s, %s, %s, 'joined')
-        ON DUPLICATE KEY UPDATE status = 'joined'
-    """, (part_id, activity_id, user_id))
+        part_id = "part_" + str(uuid.uuid4())[:8]
+        cursor.execute("""
+            INSERT INTO activity_participants (id, activity_id, user_id, status)
+            VALUES (%s, %s, %s, 'joined')
+            ON DUPLICATE KEY UPDATE status = 'joined'
+        """, (part_id, activity_id, user_id))
 
-    cursor.execute("UPDATE community_activities SET spots_taken = spots_taken + 1 WHERE id = %s", (activity_id,))
-    cursor.close()
-    conn.close()
-    return {"status": "success", "message": "Inscrito con éxito"}
+        cursor.execute("UPDATE community_activities SET spots_taken = spots_taken + 1 WHERE id = %s", (activity_id,))
+        return {"status": "success", "message": "Inscrito con éxito"}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.delete("/activities/{activity_id}/join")
 def leave_activity(activity_id: str, user_id: str = Query(...)):
     """Cancela la inscripción de un usuario en una actividad comunitaria."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
 
-    cursor.execute("DELETE FROM activity_participants WHERE activity_id = %s AND user_id = %s", (activity_id, user_id))
-    cursor.execute("UPDATE community_activities SET spots_taken = GREATEST(0, spots_taken - 1) WHERE id = %s", (activity_id,))
-    cursor.close()
-    conn.close()
-    return {"status": "success", "message": "Inscripción cancelada con éxito"}
+        cursor.execute("DELETE FROM activity_participants WHERE activity_id = %s AND user_id = %s", (activity_id, user_id))
+        cursor.execute("UPDATE community_activities SET spots_taken = GREATEST(0, spots_taken - 1) WHERE id = %s", (activity_id,))
+        return {"status": "success", "message": "Inscripción cancelada con éxito"}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.delete("/activities/{activity_id}")
 def delete_activity(activity_id: str):
     """Elimina una actividad comunitaria y sus participantes."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM activity_participants WHERE activity_id = %s", (activity_id,))
-    cursor.execute("DELETE FROM community_activities WHERE id = %s", (activity_id,))
-    cursor.close()
-    conn.close()
-    return {"status": "success", "message": "Actividad eliminada"}
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM activity_participants WHERE activity_id = %s", (activity_id,))
+        cursor.execute("DELETE FROM community_activities WHERE id = %s", (activity_id,))
+        return {"status": "success", "message": "Actividad eliminada"}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 # ==============================================================================
@@ -5641,67 +5836,79 @@ def delete_activity(activity_id: str):
 @app.get("/admin/stats", dependencies=[Depends(require_admin_portal)])
 def get_admin_stats():
     """Retorna métricas del sistema para el portal de administración."""
-    conn = get_db_connection()
-    cursor = conn.cursor(dictionary=True)
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
 
-    cursor.execute("SELECT COUNT(*) AS total_users FROM users")
-    total_users = cursor.fetchone()["total_users"]
+        cursor.execute("SELECT COUNT(*) AS total_users FROM users")
+        total_users = cursor.fetchone()["total_users"]
 
-    cursor.execute("SELECT COUNT(*) AS total_activities FROM community_activities")
-    total_activities = cursor.fetchone()["total_activities"]
+        cursor.execute("SELECT COUNT(*) AS total_activities FROM community_activities")
+        total_activities = cursor.fetchone()["total_activities"]
 
-    cursor.execute("SELECT COUNT(*) AS total_participations FROM activity_participants WHERE status = 'joined'")
-    total_parts = cursor.fetchone()["total_participations"]
+        cursor.execute("SELECT COUNT(*) AS total_participations FROM activity_participants WHERE status = 'joined'")
+        total_parts = cursor.fetchone()["total_participations"]
 
-    cursor.execute("SELECT COUNT(*) AS total_posts FROM social_posts")
-    total_posts = cursor.fetchone()["total_posts"]
+        cursor.execute("SELECT COUNT(*) AS total_posts FROM social_posts")
+        total_posts = cursor.fetchone()["total_posts"]
 
-    cursor.execute("SELECT COUNT(*) AS total_tastes FROM tastes WHERE is_active = 1")
-    total_tastes = cursor.fetchone()["total_tastes"]
+        cursor.execute("SELECT COUNT(*) AS total_tastes FROM tastes WHERE is_active = 1")
+        total_tastes = cursor.fetchone()["total_tastes"]
 
-    cursor.close()
-    conn.close()
 
-    return {
-        "status": "healthy",
-        "totalUsers": total_users,
-        "totalActivities": total_activities,
-        "totalParticipations": total_parts,
-        "totalPosts": total_posts,
-        "totalTastes": total_tastes,
-        "groqConfigured": bool(GROQ_API_KEY),
-        "geminiConfigured": bool(GEMINI_API_KEY)
-    }
+        return {
+            "status": "healthy",
+            "totalUsers": total_users,
+            "totalActivities": total_activities,
+            "totalParticipations": total_parts,
+            "totalPosts": total_posts,
+            "totalTastes": total_tastes,
+            "groqConfigured": bool(GROQ_API_KEY),
+            "geminiConfigured": bool(GEMINI_API_KEY)
+        }
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 @app.post("/dev/seed-mock-data", dependencies=[Depends(require_admin_portal)])
 def seed_mock_data():
     """Siembra datos iniciales de prueba (usuarios, perfiles, gustos y actividades)."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
 
-    activities = [
-        ("act_fifo_01", "Taller de Pintura y Acuarela Botánica", "Un espacio relajado para pintar flores y paisajes en acuarela. Fifo proveerá los materiales y una guía paso a paso para todos los niveles.", "Quedan 8 cupos", 12, 4, "Jueves 16 oct · 16:30", "Centro Comunitario El Roble, Sala 3", "A 450 m", "palette", "fifo_official", "Fifo", "fifo", json.dumps(["Pintura y arte", "Jardinería y plantas", "Manualidades"], ensure_ascii=False)),
-        ("act_comm_02", "Intercambio de Recetas y Dulces Caseros", "Nos reuniremos a compartir secretos culinarios tradicionales: masas, mermeladas y postres de antaño con una taza de té caliente.", "Quedan 8 cupos", 15, 7, "Sábado 18 oct · 17:00", "Café & Taller La Casona", "A 1.1 km", "coffee", "org_casona", "Club Gastronómico Vecinal", "community_group", json.dumps(["Cocina tradicional", "Historias de vida", "Café y tertulias"], ensure_ascii=False)),
-        ("act_user_03", "Caminata y Tertulia en el Parque Botánico", "Caminata suave de 30 minutos a paso conversado por los senderos arbolados, terminando con una charla bajo los sauces.", "Quedan 5 cupos", 8, 3, "Domingo 19 oct · 10:30", "Acceso Principal Parque Botánico", "A 600 m", "nature", "usr_carmen_g", "Carmen González", "user", json.dumps(["Paseos al aire libre", "Naturaleza y botánica", "Fotografía"], ensure_ascii=False)),
-        ("act_comp_04", "Tarde de Boleros y Música Clásica en Vivo", "Ensamble de cuerdas en vivo interpretando clásicos de Lucho Gatica, Violeta Parra y melodías sinfónicas al atardecer.", "Quedan 9 cupos", 20, 11, "Miércoles 22 oct · 18:00", "Teatro Municipal de Ñuñoa", "A 1.8 km", "music", "org_teatro_mun", "Corporación Cultural Municipal", "company", json.dumps(["Música clásica", "Boleros y tango", "Teatro y cultura"], ensure_ascii=False))
-    ]
+        activities = [
+            ("act_fifo_01", "Taller de Pintura y Acuarela Botánica", "Un espacio relajado para pintar flores y paisajes en acuarela. Fifo proveerá los materiales y una guía paso a paso para todos los niveles.", "Quedan 8 cupos", 12, 4, "Jueves 16 oct · 16:30", "Centro Comunitario El Roble, Sala 3", "A 450 m", "palette", "fifo_official", "Fifo", "fifo", json.dumps(["Pintura y arte", "Jardinería y plantas", "Manualidades"], ensure_ascii=False)),
+            ("act_comm_02", "Intercambio de Recetas y Dulces Caseros", "Nos reuniremos a compartir secretos culinarios tradicionales: masas, mermeladas y postres de antaño con una taza de té caliente.", "Quedan 8 cupos", 15, 7, "Sábado 18 oct · 17:00", "Café & Taller La Casona", "A 1.1 km", "coffee", "org_casona", "Club Gastronómico Vecinal", "community_group", json.dumps(["Cocina tradicional", "Historias de vida", "Café y tertulias"], ensure_ascii=False)),
+            ("act_user_03", "Caminata y Tertulia en el Parque Botánico", "Caminata suave de 30 minutos a paso conversado por los senderos arbolados, terminando con una charla bajo los sauces.", "Quedan 5 cupos", 8, 3, "Domingo 19 oct · 10:30", "Acceso Principal Parque Botánico", "A 600 m", "nature", "usr_carmen_g", "Carmen González", "user", json.dumps(["Paseos al aire libre", "Naturaleza y botánica", "Fotografía"], ensure_ascii=False)),
+            ("act_comp_04", "Tarde de Boleros y Música Clásica en Vivo", "Ensamble de cuerdas en vivo interpretando clásicos de Lucho Gatica, Violeta Parra y melodías sinfónicas al atardecer.", "Quedan 9 cupos", 20, 11, "Miércoles 22 oct · 18:00", "Teatro Municipal de Ñuñoa", "A 1.8 km", "music", "org_teatro_mun", "Corporación Cultural Municipal", "company", json.dumps(["Música clásica", "Boleros y tango", "Teatro y cultura"], ensure_ascii=False))
+        ]
 
-    for a in activities:
-        cursor.execute("""
-            INSERT INTO community_activities (
-                id, title, description, spots_label, spots_max, spots_taken,
-                date_label, location_name, distance_label, icon_category,
-                organizer_id, organizer_name, organizer_type, target_tastes
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                title = VALUES(title),
-                description = VALUES(description)
-        """, a)
+        for a in activities:
+            cursor.execute("""
+                INSERT INTO community_activities (
+                    id, title, description, spots_label, spots_max, spots_taken,
+                    date_label, location_name, distance_label, icon_category,
+                    organizer_id, organizer_name, organizer_type, target_tastes
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    title = VALUES(title),
+                    description = VALUES(description)
+            """, a)
 
-    cursor.close()
-    conn.close()
-    return {"status": "success", "message": "Datos de prueba sembrados correctamente"}
+        return {"status": "success", "message": "Datos de prueba sembrados correctamente"}
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            conn.close()
 
 
 ADMIN_PORTAL_HTML = """<!DOCTYPE html>
