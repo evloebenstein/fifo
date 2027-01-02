@@ -11,7 +11,7 @@ Provee sincronización de perfiles en tiempo real, autenticación y aprovisionam
 | Archivo / Carpeta | Tipo | Rol Principal |
 | :--- | :--- | :--- |
 | [`docker-compose.yml`](docker-compose.yml) | Docker Compose | Orquestación multicontenedor: `fifo-mysql` (3306), `fifo-adminer` (8080) y `fifo-api` (8090). Red aislada `fifo-net` y volumen `fifo_mysql_data`. |
-| [`.env`](.env) | Configuración | Variables de entorno activas para credenciales MySQL, claves Groq/Gemini y puertos. *(No subir a repositorios públicos)*. |
+| `.env` | Configuración local | Variables de entorno activas para credenciales MySQL, claves Groq/Gemini y puertos. Está ignorado por git; se crea copiando `.env.example`. *(No subir a repositorios públicos)*. |
 | [`.env.example`](.env.example) | Plantilla | Ejemplo de configuración con variables requeridas para desplegar en local o en VPS/Cloud. |
 | [`api/`](api/README.md) | Subdirectorio | Código fuente del microservicio Python FastAPI (`main.py`), dependencias y Dockerfile. |
 | [`init/`](init/README.md) | Subdirectorio | Scripts SQL ejecutados automáticamente al arrancar el contenedor MySQL: DDL del esquema relacional y datos de prueba. |
@@ -49,8 +49,8 @@ La autenticación falla cerrada: la identidad de Google se deriva del `id_token`
 - `POST /auth/login`: exige la cabecera `X-Fifo-Device-Token` (secreto `FIFO_DEVICE_TOKEN`). Ya no existe login anónimo por nombre.
 - **Aprovisionamiento automático:** si el usuario no existe, el backend crea el registro en `users`, la biografía inicial, gustos sugeridos y su dispositivo.
 - `GET /users`: listado paginado (`limit`/`offset`) y minimizado (sin email ni contactos de emergencia), protegido por el mismo secreto de dispositivo.
-- `GET /users/{id}/profile`: retorna el perfil completo, biografía sintetizada y recuerdos consolidados.
-- `GET /users/{id}/fifo-friends/recommendations`: recomienda amistades afines por intereses compartidos.
+- `GET /users/{user_id}/sync`: retorna el bundle completo de sincronización (perfil y biografía, gustos e historias, recuerdos, recordatorios, conversaciones, dispositivo, contactos, rutinas y actividades).
+- `GET /users/{user_id}/fifo-friends/recommendations`: recomienda amistades afines por intereses compartidos.
 
 Variables relevantes: `FIFO_ENV` (`production` por defecto; `development` habilita `/admin` y `/dev`), `FIFO_DEVICE_TOKEN`, `FIFO_ADMIN_TOKEN`, `FIFO_DEV_INSECURE_AUTH` (solo local), `GOOGLE_CLIENT_ID` y `CORS_ALLOW_ORIGINS` (allowlist separada por comas).
 
@@ -81,4 +81,4 @@ docker compose down -v && docker compose up -d --build
 
 1. **Idempotencia en migraciones:** La API en `api/main.py` ejecuta `ensure_schema_migrations()` al arrancar para añadir columnas faltantes sin alterar datos existentes.
 2. **Charset y Collation:** Siempre usar `utf8mb4` y `utf8mb4_es_0900_ai_ci` para soporte completo de tildes en español y emojis.
-3. **Persistencia y Sincronización:** Las mutaciones ejecutadas por voz desde el teléfono (recordatorios, gustos, memorias) se reflejan de forma atómica en las tablas relacionales (`users`, `user_memories`, `taste_stories`, `user_reminders` y `user_contacts_relational`).
+3. **Persistencia y Sincronización:** Las mutaciones ejecutadas por voz desde el teléfono (recordatorios, gustos, memorias) se reflejan de forma atómica en las tablas relacionales (`users`, `memories`, `taste_stories`, `reminders_and_events` y `user_contacts_relational`).
