@@ -4,6 +4,7 @@ import android.util.Log
 import com.fifo.voicepipeline.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -16,7 +17,7 @@ import java.util.concurrent.TimeUnit
 
 internal const val FIFO_BACKEND_TAG = "FifoBackendClient"
 
-/** Cabecera que solo se añade a GET /users y POST /auth/login, los únicos endpoints que la exigen. */
+/** Cabecera del secreto de dispositivo; viaja en toda petición al backend configurado. */
 internal const val DEVICE_TOKEN_HEADER = "X-Fifo-Device-Token"
 
 /**
@@ -52,13 +53,13 @@ internal class BackendHttp(
         .build()
 
     /**
-     * Añade `X-Fifo-Device-Token` solo a las rutas protegidas cuando el token
-     * está configurado; con token vacío no añade cabecera (CI sin
+     * Añade `X-Fifo-Device-Token` a toda petición al backend configurado cuando
+     * el token está configurado; con token vacío no añade cabecera (CI sin
      * local.properties). El valor del token nunca se registra.
      */
     private fun deviceTokenInterceptor(): Interceptor = Interceptor { chain ->
         val original = chain.request()
-        val request = if (deviceToken.isNotBlank() && requiresDeviceToken(original)) {
+        val request = if (deviceToken.isNotBlank() && isBackendOrigin(original)) {
             original.newBuilder().header(DEVICE_TOKEN_HEADER, deviceToken).build()
         } else {
             original
@@ -66,10 +67,17 @@ internal class BackendHttp(
         chain.proceed(request)
     }
 
-    /** Solo GET /users y POST /auth/login exigen el secreto de dispositivo. */
-    private fun requiresDeviceToken(request: Request): Boolean =
-        (request.method == "GET" && request.url.encodedPath == "/users") ||
-            (request.method == "POST" && request.url.encodedPath == "/auth/login")
+    /**
+     * El secreto solo sale hacia el origen configurado. `isHealthy(targetUrl)`
+     * sondea otros hosts con este mismo cliente, y ahí la cabecera no debe
+     * aparecer: esquema, host y puerto tienen que coincidir los tres.
+     */
+    private fun isBackendOrigin(request: Request): Boolean {
+        val configured = baseUrl.toHttpUrlOrNull() ?: return false
+        return request.url.scheme == configured.scheme &&
+            request.url.host == configured.host &&
+            request.url.port == configured.port
+    }
 
     val jsonMediaType: MediaType = "application/json; charset=utf-8".toMediaType()
 
