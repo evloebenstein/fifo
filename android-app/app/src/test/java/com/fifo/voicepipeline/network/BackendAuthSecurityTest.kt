@@ -2,6 +2,7 @@ package com.fifo.voicepipeline.network
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -23,9 +24,10 @@ import org.junit.Test
  *  - `/auth/google` recibe un `id_token` real y NO un `google_id`/`email`
  *    fabricado como identidad;
  *  - sin token verificado no se hace petición (perfil solo local);
- *  - `X-Fifo-Device-Token` se añade SOLO a GET /users y POST /auth/login cuando
- *    está configurado, y se omite en el resto y cuando está vacío (CI sin
- *    local.properties);
+ *  - `X-Fifo-Device-Token` se añade a TODA petición al backend configurado
+ *    cuando está configurado, y se omite con token vacío (CI sin
+ *    local.properties) y hacia cualquier otro origen: otro host, otro puerto u
+ *    otro esquema;
  *  - el cliente no sigue redirecciones: ni la cabecera de dispositivo ni el
  *    `id_token` se reenvían al destino de una 3xx;
  *  - el `user_id` efectivo lo deriva el backend, no el cliente.
@@ -41,6 +43,10 @@ class BackendAuthSecurityTest {
     // Destino de redirección (segundo MockWebServer, otro puerto/conexión). Solo
     // se arranca en los tests de redirección; @After lo cierra si fue iniciado.
     private lateinit var redirectTarget: MockWebServer
+
+    // Origen ajeno al backend configurado (mismo host, otro puerto). Solo se
+    // arranca en el test de fuga por puerto; @After lo cierra si fue iniciado.
+    private lateinit var foreign: MockWebServer
 
     @Before
     fun setUp() {
@@ -61,6 +67,7 @@ class BackendAuthSecurityTest {
     fun tearDown() {
         server.shutdown()
         if (::redirectTarget.isInitialized) redirectTarget.shutdown()
+        if (::foreign.isInitialized) foreign.shutdown()
     }
 
     private fun http(deviceToken: String): BackendHttp =
@@ -133,16 +140,16 @@ class BackendAuthSecurityTest {
     }
 
     @Test
-    fun `cabecera de dispositivo acotada a users y login y ausente en el resto`() = runTest {
+    fun `cabecera de dispositivo presente en todas las rutas del backend configurado`() = runTest {
         val token = "test-device-token"
         val transport = http(token)
         val adapter = BackendAccountAdapter(transport)
-        adapter.fetchAllUsers()                                        // GET /users        -> presente
-        adapter.loginUser("ana")                                       // POST /auth/login  -> presente
-        adapter.authenticateGoogleUser(idToken = "fake-id-token-for-test") // POST /auth/google -> ausente
-        adapter.createUserProfile(fullName = "Ana")                    // POST /users       -> ausente
-        adapter.patchDemographics(userId = "u1", fullName = "Ana", birthDate = null, birthYear = null, gender = null, city = null) // PATCH -> ausente
-        transport.isHealthy(transport.baseUrl)                         // GET /health       -> ausente
+        adapter.fetchAllUsers()                                        // GET /users
+        adapter.loginUser("ana")                                       // POST /auth/login
+        adapter.authenticateGoogleUser(idToken = "fake-id-token-for-test") // POST /auth/google
+        adapter.createUserProfile(fullName = "Ana")                    // POST /users
+        adapter.patchDemographics(userId = "u1", fullName = "Ana", birthDate = null, birthYear = null, gender = null, city = null) // PATCH
+        transport.isHealthy(transport.baseUrl)                         // GET /health
 
         assertEquals(6, server.requestCount)
 
@@ -159,22 +166,73 @@ class BackendAuthSecurityTest {
         val google = server.takeRequest()
         assertEquals("POST", google.method)
         assertEquals("/auth/google", google.path)
-        assertNull("auth/google no exige el secreto de dispositivo", google.getHeader(DEVICE_TOKEN_HEADER))
+        assertEquals("auth/google también exige el secreto", token, google.getHeader(DEVICE_TOKEN_HEADER))
 
         val create = server.takeRequest()
         assertEquals("POST", create.method)
         assertEquals("/users", create.path)
-        assertNull("POST /users no exige el secreto de dispositivo", create.getHeader(DEVICE_TOKEN_HEADER))
+        assertEquals("POST /users también exige el secreto", token, create.getHeader(DEVICE_TOKEN_HEADER))
 
         val demographics = server.takeRequest()
         assertEquals("PATCH", demographics.method)
         assertEquals("/users/u1/demographics", demographics.path)
-        assertNull("PATCH demographics no exige el secreto de dispositivo", demographics.getHeader(DEVICE_TOKEN_HEADER))
+        assertEquals("PATCH demographics también exige el secreto", token, demographics.getHeader(DEVICE_TOKEN_HEADER))
 
         val health = server.takeRequest()
         assertEquals("GET", health.method)
         assertEquals("/health", health.path)
-        assertNull("/health no exige el secreto de dispositivo", health.getHeader(DEVICE_TOKEN_HEADER))
+        assertEquals("/health al backend configurado también exige el secreto", token, health.getHeader(DEVICE_TOKEN_HEADER))
+    }
+
+    @Test
+    fun `cabecera de dispositivo no viaja a otro puerto del mismo host`() = runTest {
+        foreign = MockWebServer().apply { start() }
+        foreign.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        val transport = http("test-device-token")
+
+        assertTrue(transport.isHealthy(foreign.url("/").toString().dropLast(1)))
+
+        assertEquals("el backend configurado no debe recibir nada", 0, server.requestCount)
+        assertEquals(1, foreign.requestCount)
+        val probe = foreign.takeRequest()
+        assertEquals("/health", probe.path)
+        assertNull("el secreto no sale hacia otro puerto", probe.getHeader(DEVICE_TOKEN_HEADER))
+    }
+
+    @Test
+    fun `cabecera de dispositivo no viaja a un host distinto del configurado`() = runTest {
+        val transport = http("test-device-token")
+        val reachable = server.url("/").toString().dropLast(1)
+        // Host reservado que nunca se resuelve: solo se compara, nunca se marca.
+        transport.baseUrl = "http://fifo-backend.invalid:${server.port}"
+
+        assertTrue(transport.isHealthy(reachable))
+        assertEquals(1, server.requestCount)
+        val sinCabecera = server.takeRequest()
+        assertEquals("/health", sinCabecera.path)
+        assertNull("el secreto no sale hacia otro host", sinCabecera.getHeader(DEVICE_TOKEN_HEADER))
+
+        // El mismo transporte sí la añade cuando el origen configurado coincide:
+        // la regla sigue el baseUrl mutable (conmutación USB/emulador).
+        transport.baseUrl = reachable
+        assertTrue(transport.isHealthy(reachable))
+        assertEquals(2, server.requestCount)
+        assertEquals("test-device-token", server.takeRequest().getHeader(DEVICE_TOKEN_HEADER))
+    }
+
+    @Test
+    fun `cabecera de dispositivo no viaja si el esquema configurado no coincide`() = runTest {
+        val transport = http("test-device-token")
+        val reachable = server.url("/").toString().dropLast(1)
+        val origin = reachable.toHttpUrl()
+        transport.baseUrl = "https://${origin.host}:${origin.port}"
+
+        assertTrue(transport.isHealthy(reachable))
+
+        assertEquals(1, server.requestCount)
+        val probe = server.takeRequest()
+        assertEquals("/health", probe.path)
+        assertNull("el secreto no se degrada a otro esquema", probe.getHeader(DEVICE_TOKEN_HEADER))
     }
 
     @Test

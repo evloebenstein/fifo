@@ -59,8 +59,8 @@ val googleWebClientId: String = run {
     }
 }
 
-// Token de dispositivo compartido para los endpoints del backend que exigen
-// la cabecera X-Fifo-Device-Token (GET /users, POST /auth/login).
+// Token de dispositivo compartido: viaja en la cabecera X-Fifo-Device-Token de
+// toda petición al backend configurado.
 val fifoDeviceToken: String = localProps.getProperty("FIFO_DEVICE_TOKEN")
     ?: (project.findProperty("FIFO_DEVICE_TOKEN") as? String)
     ?: System.getenv("FIFO_DEVICE_TOKEN") ?: ""
