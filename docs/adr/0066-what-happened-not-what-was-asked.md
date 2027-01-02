@@ -152,6 +152,14 @@ sin ellas, un `screen_opened` correcto pero sin razón que narrar seguiría verd
   clave `cardinalDirection` está publicada y **ningún archivo de `src/main` la emite** (`"cardinalDirection" to`
   da 0 coincidencias), mientras `MapsSkill:155` sí manda el rumbo como `cardinal` **anidado** en
   `nearby_places`, donde el filtro no decide (igual que `id` en `reminders`).
+  *Enmienda (ADR-0067, #46 5h): cerrado, y el hueco era más ancho que esta declaración.
+  `differenceDegrees` no tenía **ningún lector en todo el árbol**, y los cuatro caminos que
+  hablan de orientación —la herramienta, la sesión de ruta, el system prompt de la ruta activa
+  y el aviso autónomo— mandaban la oración `instruction`; el prompt de la ruta activa hasta
+  ofrecía una plantilla de ejemplo con la indicación adentro. Ahora el número lo arma
+  `orientationFacts()`, los productores llevan el giro y la oración queda solo para
+  `NavigationNotice.fallbackSpeech()`. La clave `cardinalDirection` se borró del filtro por no
+  tener productor: la grafía que sí viaja es `cardinal_direction`.*
 - **Cuatro ramas conservan `screen_opened = false` literal** (navegación `:157`, `:258`, `:322`;
   mapas `:162`). Son las ramas de guía verbal y de solo-distancia con `success = true`: es la
   ausencia pedida, no un fallo. La guarda estática solo prohíbe `true` y `openScreen`.

@@ -39,7 +39,11 @@ class NavigationDirectionsSkill(
     override val name: String = "open_navigation_directions"
 
     override val description: String =
-        "Guía al usuario hacia un destino (su casa, farmacia, consultorio, parque, hospital) mediante indicaciones habladas directas por voz sin necesidad de mirar el celular, y opcionalmente abre la ruta en Google Maps o Waze si el usuario lo pide."
+        "Guía al usuario hacia un destino (su casa, farmacia, consultorio, parque, hospital) mediante indicaciones habladas directas por voz sin necesidad de mirar el celular, y opcionalmente abre la ruta en Google Maps o Waze si el usuario lo pide. " +
+            "El resultado trae el rumbo como hecho: 'cardinal_direction' (hacia dónde queda el destino), " +
+            "'turn_degrees' (giro en sentido horario desde donde apunta el teléfono hasta el destino: 0 = de frente, " +
+            "90 = a su derecha, 180 = a sus espaldas, 270 = a su izquierda) y 'facing_target' (si ya apunta hacia allá). " +
+            "Compón la indicación con esos números y la distancia."
 
     override val parameterSchemaJson: String = """
     {
@@ -142,7 +146,8 @@ class NavigationDirectionsSkill(
                         "latitude" to active.latitude,
                         "longitude" to active.longitude,
                         "distance_meters" to distMeters
-                    ) + mapLaunchFacts(navSuccess, active.fullAddress, appUsed)
+                    ) + mapLaunchFacts(navSuccess, active.fullAddress, appUsed) +
+                        orientationFacts(cardinal, turnInfo.differenceDegrees, turnInfo.isFacingTarget)
                 )
             } else {
                 val spoken = "¡Vamos hacia $desc en $street! Para orientarte: ${turnInfo.instruction} y avanza $distText hacia el $cardinal. Yo te voy acompañando paso a paso en el camino, avísame mientras caminas."
@@ -156,7 +161,7 @@ class NavigationDirectionsSkill(
                         "distance_meters" to distMeters,
                         "screen_opened" to false,
                         "keep_listening" to true
-                    )
+                    ) + orientationFacts(cardinal, turnInfo.differenceDegrees, turnInfo.isFacingTarget)
                 )
             }
         }
@@ -211,7 +216,8 @@ class NavigationDirectionsSkill(
                             "distance_meters" to closest.distanceMeters,
                             "walking_minutes" to closest.walkingMinutes,
                             "driving_minutes" to closest.drivingMinutes
-                        ) + mapLaunchFacts(navSuccess, closest.fullAddressText, appUsed)
+                        ) + mapLaunchFacts(navSuccess, closest.fullAddressText, appUsed) +
+                            orientationFacts(closest.cardinalDirection, closest.turnDegrees, closest.isFacingTarget)
                     )
                 } else {
                     val isRealTime = args["real_time"] == true || destInput.contains("tiempo real", ignoreCase = true)
@@ -257,7 +263,7 @@ class NavigationDirectionsSkill(
                             "contextual_recommendations" to (contextIntent?.proactiveRecommendations ?: emptyList()),
                             "screen_opened" to false,
                             "keep_listening" to true
-                        )
+                        ) + orientationFacts(closest.cardinalDirection, closest.turnDegrees, closest.isFacingTarget)
                     )
                 }
             }
@@ -304,7 +310,8 @@ class NavigationDirectionsSkill(
                     "purpose_type" to (contextIntent?.purposeType ?: "general"),
                     "contextual_notes" to (contextIntent?.contextualNotes ?: emptyList()),
                     "contextual_recommendations" to (contextIntent?.proactiveRecommendations ?: emptyList())
-                ) + mapLaunchFacts(success, resolvedDestination, appUsed)
+                ) + mapLaunchFacts(success, resolvedDestination, appUsed) +
+                    orientationFacts(routeGuidance.cardinalDirection, routeGuidance.turnDegrees, routeGuidance.isFacingTarget)
             )
         }
 
@@ -320,7 +327,7 @@ class NavigationDirectionsSkill(
                 "contextual_notes" to (contextIntent?.contextualNotes ?: emptyList()),
                 "contextual_recommendations" to (contextIntent?.proactiveRecommendations ?: emptyList()),
                 "screen_opened" to false
-            )
+            ) + orientationFacts(routeGuidance.cardinalDirection, routeGuidance.turnDegrees, routeGuidance.isFacingTarget)
         )
     }
 }

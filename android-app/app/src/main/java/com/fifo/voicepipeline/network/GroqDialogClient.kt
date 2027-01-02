@@ -153,7 +153,9 @@ REGLAS:
             append("Calle principal: ").append(notice.streetName).append('\n')
             append("Distancia restante: ").append(notice.distanceMeters).append(" metros (")
             append(notice.blocks).append(" cuadras, ").append(notice.walkingMinutes).append(" min a pie)\n")
-            append("Indicación relativa a la orientación actual: ").append(notice.relativeInstruction).append('\n')
+            append("Giro relativo: ").append(notice.turnDegrees)
+            append("° en sentido horario desde donde apunta el teléfono hasta el destino")
+            append(" (0 = de frente, 90 = a su derecha, 180 = a sus espaldas, 270 = a su izquierda).\n")
             append("Rumbo hacia el destino: ").append(notice.cardinalDirection).append('\n')
             if (notice.kind == NavigationNoticeKind.ARRIVED) {
                 append("El usuario acaba de llegar y la ruta se cerró en este momento.\n")

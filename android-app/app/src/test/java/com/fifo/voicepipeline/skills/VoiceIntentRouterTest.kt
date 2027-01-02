@@ -98,6 +98,8 @@ class VoiceIntentRouterTest {
                 drivingMinutes = 1,
                 blocks = 1,
                 fullAddressText = "Av. Providencia 123, Providencia",
+                turnDegrees = 90,
+                isFacingTarget = false,
                 relativeDirection = "gira a la derecha"
             )
         )
@@ -331,7 +333,9 @@ class VoiceIntentRouterTest {
                 walkingMinutes = 2,
                 drivingMinutes = 1,
                 blocks = 1,
-                fullAddressText = "Av. Providencia 123, Providencia"
+                fullAddressText = "Av. Providencia 123, Providencia",
+                turnDegrees = 90,
+                isFacingTarget = false
             )
         )
         val iniciada = ToolPayloadFilter.compact(

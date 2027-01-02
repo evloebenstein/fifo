@@ -32,7 +32,8 @@ class NavigationNoticeQueueTest {
         walkingMinutes = 2,
         relativeInstruction = "siga derecho",
         cardinalDirection = "norte",
-        isFacingTarget = true
+        isFacingTarget = true,
+        turnDegrees = 8
     )
 
     @Test
